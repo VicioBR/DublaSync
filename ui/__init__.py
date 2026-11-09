@@ -1,0 +1,1 @@
+"""Componentes visuais do DublaSync."""

@@ -1,12 +1,21 @@
 from PySide6.QtCore import QThread, Signal
+from concurrent.futures import ThreadPoolExecutor
+import json
 import time
 import subprocess
 import os
-import tempfile
+import re
+from pathlib import Path
 import numpy as np
 from scipy import stats
 from utils.core_logic import calculate_sync_offset_detail, ajustar_corte_para_silencio
 from utils.translations import tr, get_idioma
+from utils.process_control import run_streaming, terminate_process_async
+from utils.output_files import commit_output_file, remove_output_file, working_output_path
+from utils.temporal_threshold import (
+    DEFAULT_NEGATIVE_VARIATION_MS, clamp_negative_variation_seconds,
+    clamp_variation_seconds, level_tolerance_seconds,
+)
 
 
 # Textos locais dos workers (pt/en/es) para mensagens novas sem chave no translations.py
@@ -96,6 +105,7 @@ class SyncWorker(QThread):
                     self.video_path, self.audio_path, sample_time, start_target,
                     ref_duration, target_duration,
                     self.video_audio_idx, self.target_audio_idx,
+                    cancel_check=lambda: self._cancelled,
                 )
             except Exception:
                 continue
@@ -219,24 +229,17 @@ class SyncWorker(QThread):
                 self.error.emit(str(e))
 
 
-class SegmentedSyncWorker(QThread):
-    """Motor de análise segmentada por NÍVEIS CONFIRMADOS.
+class TemporalSyncWorker(QThread):
+    """Motor de análise temporal por NÍVEIS CONFIRMADOS.
     Detecta quebras de sincronia no meio do vídeo sem contaminar a medição.
-    Melhorias adicionadas:
-    1. Quando há um intervalo grande entre o último ponto bom do nível antigo
-       e o primeiro ponto bom do nível novo, o motor tenta refinar a posição
-       real da transição.
-    2. Depois de refinada a transição, o ponto de corte no áudio dublado tenta
-       ser ajustado para o silêncio mais próximo, evitando cortar fala.
-    3. Se o refinamento ou o snap falharem, o comportamento antigo é usado
-       como fallback.
+    Refina a posição entre os níveis usando a comparação dos áudios, com
+    apoio de tela preta e pausas de legenda quando os níveis são validados.
+    Depois de localizada, a posição é preservada para revisão e aplicação.
     """
     progress = Signal(str, int)
     finished = Signal(dict)
     error = Signal(str)
     MIN_LISTA = 0.100
-    MAX_CORRECAO = 15.0
-    MAX_CORR_N = 8
     SEARCH_NARROW = 5.0
     SEARCH_WIDE = 60.0
     REF_LEN = 30.0
@@ -253,11 +256,33 @@ class SegmentedSyncWorker(QThread):
     REFINE_RATIO = 2.0
     REFINE_ENERGY = 0.004
     REFINE_MAX_ITER = 14
+    # Uma transição refinada só é segura quando o áudio imediatamente antes e
+    # depois dela confirma, de forma independente, os dois níveis envolvidos.
+    # Sem essa validação, um trecho intermediário ambíguo pode ser condensado
+    # em um salto único e deslocar as quebras seguintes.
+    REFINE_VALIDATION_PADDING = 2.0
+    REFINE_VALIDATION_TOL = 0.150
+    # Tentativas locais usadas somente para recuperar âncoras que falharam na
+    # grade principal. A distância é menor que o passo normal (60 s), para não
+    # alterar a cobertura global nem misturar regiões cronológicas distantes.
+    ANCHOR_RETRY_OFFSETS = (-24.0, -12.0, 12.0, 24.0)
+    # Dois pontos consecutivos ainda podem ser uma coincidência de
+    # correlação. Um nível só pode criar uma quebra automática depois de três
+    # confirmações, evitando o padrão "salta e volta" de falsos positivos.
+    MIN_LEVEL_ANCHORS = 3
+    # Usado somente quando a busca binária encontra uma região ambígua. A
+    # varredura ordenada evita aceitar como transição o meio de um trecho sem
+    # correlação confiável.
+    REFINE_SCAN_STEP = 12.0
+    REFINE_SCAN_FINE_STEP = 1.0
+    REFINE_SCAN_MAX_PROBES = 80
     # CORREÇÃO: margem mínima de áudio restante nos pontos de medição.
     MIN_TRECHO = 20.0
 
     def __init__(self, video_path, audio_path, video_dur, audio_dur,
-                 video_audio_idx=0, target_audio_idx=0, initial_offset=None, quick=False):
+                 video_audio_idx=0, target_audio_idx=0,
+                 min_variation=MIN_LISTA,
+                 min_negative_variation=DEFAULT_NEGATIVE_VARIATION_MS / 1000.0):
         super().__init__()
         self.video_path = video_path
         self.audio_path = audio_path
@@ -265,26 +290,90 @@ class SegmentedSyncWorker(QThread):
         self.audio_dur = audio_dur
         self.video_audio_idx = video_audio_idx
         self.target_audio_idx = target_audio_idx
-        self.initial_offset = initial_offset
-        self.quick = quick
+        self.min_variation = clamp_variation_seconds(min_variation)
+        self.min_negative_variation = clamp_negative_variation_seconds(min_negative_variation)
+        self.level_tolerance = level_tolerance_seconds(self.min_variation, self.min_negative_variation)
         self._cancelled = False
+        self._anchor_retry_attempts = 0
+        self._anchor_retry_recovered = 0
+        self._chapter_boundaries_cache = None
+        self._reference_subtitle_intervals_cache = None
 
     def cancel(self):
         self._cancelled = True
+
+    def _level_change_has_anchor_support(self, previous_count, new_count,
+                                         is_first_boundary):
+        """Decide se uma mudança de nível tem confirmações suficientes.
+
+        O nível novo sempre precisa persistir em três âncoras. Isso elimina
+        oscilações curtas como o padrão ``A -> B -> A``. Na primeira fronteira
+        da análise, porém, o nível inicial pode ter apenas uma âncora: uma
+        quebra muito cedo não deixa tempo para coletar três amostras antes
+        dela, embora o nível posterior possa estar amplamente confirmado.
+        """
+        if new_count < self.MIN_LEVEL_ANCHORS:
+            return False
+        return (
+            previous_count >= self.MIN_LEVEL_ANCHORS
+            or (is_first_boundary and previous_count >= 1)
+        )
 
     def _measure(self, t, center, search):
         st = max(0.0, t - center - search)
         return calculate_sync_offset_detail(
             self.video_path, self.audio_path, t, st,
             self.REF_LEN, self.REF_LEN + 2 * search,
-            self.video_audio_idx, self.target_audio_idx)
+            self.video_audio_idx, self.target_audio_idx,
+            cancel_check=lambda: self._cancelled)
 
     def _measure_short(self, t, center):
         st = max(0.0, t - center - self.REFINE_SEARCH)
         return calculate_sync_offset_detail(
             self.video_path, self.audio_path, t, st,
             self.REFINE_REF_LEN, self.REFINE_REF_LEN + 2 * self.REFINE_SEARCH,
-            self.video_audio_idx, self.target_audio_idx)
+            self.video_audio_idx, self.target_audio_idx,
+            cancel_check=lambda: self._cancelled)
+
+    def _retry_nearby_level(self, t, level):
+        """Procura uma âncora confiável perto de uma medição anormal.
+
+        A tentativa só é aceita quando a janela curta tem energia e qualidade
+        suficientes e confirma o mesmo nível de offset esperado. Assim ela
+        recupera fala próxima de um silêncio ou música sem introduzir níveis
+        artificiais na análise.
+        """
+        try:
+            latest_start = min(float(self.video_dur), float(self.audio_dur)) - self.REFINE_REF_LEN
+        except (TypeError, ValueError):
+            return None
+        best = None
+        best_score = None
+        tolerance = self.level_tolerance
+        for delta in self.ANCHOR_RETRY_OFFSETS:
+            if self._cancelled:
+                return None
+            probe_t = float(t) + delta
+            if probe_t < 0.0 or probe_t > latest_start:
+                continue
+            self._anchor_retry_attempts += 1
+            try:
+                off, ratio, energy = self._measure_short(probe_t, level)
+            except Exception:
+                continue
+            if (
+                ratio < self.RATIO_JOIN
+                or energy < self.ENERGY_MIN
+                or abs(off - level) > tolerance
+            ):
+                continue
+            score = float(ratio) * (1.0 + float(energy))
+            if best_score is None or score > best_score:
+                best = (probe_t, off, ratio, energy)
+                best_score = score
+        if best is not None:
+            self._anchor_retry_recovered += 1
+        return best
 
     def _refine_valid(self, medicao, nivel):
         off, ratio, energy = medicao
@@ -301,8 +390,14 @@ class SegmentedSyncWorker(QThread):
 
     def _classify_refine_point(self, t, old_level, new_level):
         try:
-            old_res = self._measure_short(t, old_level)
-            new_res = self._measure_short(t, new_level)
+            # As duas correlações usam janelas temporárias independentes.
+            # Executá-las juntas evita esperar duas decodificações seguidas,
+            # mantendo os mesmos resultados e critérios de classificação.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                old_future = pool.submit(self._measure_short, t, old_level)
+                new_future = pool.submit(self._measure_short, t, new_level)
+                old_res = old_future.result()
+                new_res = new_future.result()
         except Exception:
             return None
         old_ok = self._refine_valid(old_res, old_level)
@@ -317,11 +412,58 @@ class SegmentedSyncWorker(QThread):
             return "old"
         return None
 
+    def _scan_transition_time(self, left_t, right_t, old_level, new_level):
+        """Localiza a primeira passagem confirmada de ``old`` para ``new``.
+
+        É um plano de contingência para trechos de silêncio, fade ou baixa
+        energia, nos quais a busca binária deixa de ser monotônica. A busca
+        grossa segue o vídeo em ordem cronológica; depois, uma busca de um
+        segundo delimita o intervalo final entre a última medição antiga e a
+        primeira medição nova.
+        """
+        left = float(left_t)
+        right = float(right_t)
+        if right - left <= self.REFINE_SCAN_FINE_STEP:
+            return None
+
+        last_old = left
+        first_new = None
+        probe = left + self.REFINE_SCAN_STEP
+        probes = 0
+        while probe < right and probes < self.REFINE_SCAN_MAX_PROBES:
+            if self._cancelled:
+                return None
+            cls = self._classify_refine_point(probe, old_level, new_level)
+            if cls == "old":
+                last_old = probe
+            elif cls == "new":
+                first_new = probe
+                break
+            probe += self.REFINE_SCAN_STEP
+            probes += 1
+
+        if first_new is None or first_new <= last_old:
+            return None
+
+        probe = last_old + self.REFINE_SCAN_FINE_STEP
+        while probe < first_new:
+            if self._cancelled:
+                return None
+            cls = self._classify_refine_point(probe, old_level, new_level)
+            if cls == "old":
+                last_old = probe
+            elif cls == "new":
+                first_new = probe
+                break
+            probe += self.REFINE_SCAN_FINE_STEP
+
+        if first_new <= last_old:
+            return None
+        return (last_old + first_new) / 2.0
+
     def _refine_transition_time(self, left_t, right_t, old_level, new_level, fallback_time):
         """Tenta descobrir onde a transição realmente ocorre dentro do intervalo
         entre o último ponto bom do nível antigo e o primeiro ponto bom do nível novo."""
-        if self.quick:
-            return fallback_time
         if right_t - left_t <= self.REFINE_GAP_MIN:
             return fallback_time
         if abs(new_level - old_level) < 0.250:
@@ -343,8 +485,6 @@ class SegmentedSyncWorker(QThread):
                 lo = mid
                 moves += 1
             else:
-                if moves >= 3:
-                    return mid
                 # Se o ponto ficou ambíguo, tenta pequenas sondagens ao redor.
                 found = False
                 for delta in (2.0, -2.0, 4.0, -4.0, 6.0, -6.0):
@@ -363,35 +503,426 @@ class SegmentedSyncWorker(QThread):
                         found = True
                         break
                 if not found:
-                    if moves:
-                        return (lo + hi) / 2.0
+                    scanned_time = self._scan_transition_time(
+                        left_t, right_t, old_level, new_level
+                    )
+                    if scanned_time is not None:
+                        return scanned_time
                     return fallback_time
         return (lo + hi) / 2.0
 
-    def _snap_cut_to_silence(self, cut):
+    def _measurement_matches_level(self, t, level):
+        """Confirma um nível por uma medição longa, independente do refinamento."""
+        try:
+            off, ratio, energy = self._measure(t, level, self.SEARCH_NARROW)
+        except Exception:
+            return False
+        tolerance = max(self.REFINE_VALIDATION_TOL, self.level_tolerance * 2.0)
+        return (
+            ratio >= self.RATIO_JOIN
+            and energy >= self.ENERGY_MIN
+            and abs(off - level) <= tolerance
+        )
+
+    def _refined_transition_is_locally_valid(
+        self, transition_time, left_t, right_t, old_level, new_level
+    ):
+        """Valida que a quebra refinada separa os níveis que ela declara.
+
+        A correlação de 10 s usada no refinamento é útil para localizar uma
+        emenda, mas pode escolher um nível distante em trechos repetidos ou
+        ambíguos. As duas medições de 30 s abaixo impedem que isso transforme
+        níveis intermediários não confirmados em um único salto automático.
+        """
+        if right_t - left_t <= self.REFINE_GAP_MIN \
+                or abs(new_level - old_level) < 0.250:
+            return True
+        before_t = float(transition_time) - self.REF_LEN - self.REFINE_VALIDATION_PADDING
+        after_t = float(transition_time) + self.REFINE_VALIDATION_PADDING
+        if before_t < float(left_t) or after_t + self.REF_LEN > float(right_t):
+            return False
+        return (
+            self._measurement_matches_level(before_t, old_level)
+            and self._measurement_matches_level(after_t, new_level)
+        )
+
+    def _chapter_boundaries(self):
+        """Lê uma vez os capítulos do vídeo-guia; capítulos não criam quebras."""
+        if self._chapter_boundaries_cache is not None:
+            return self._chapter_boundaries_cache
+        self._chapter_boundaries_cache = []
+        try:
+            result = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_chapters", "-of", "json", self.video_path],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=20,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if result.returncode == 0:
+                chapters = json.loads(result.stdout).get("chapters", [])
+                times = set()
+                for chapter in chapters:
+                    try:
+                        chapter_time = float(chapter["start_time"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if 0.0 < chapter_time < self.video_dur - 1.0:
+                        times.add(chapter_time)
+                self._chapter_boundaries_cache = sorted(times)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            pass
+        return self._chapter_boundaries_cache
+
+    def _reference_subtitle_intervals(self):
+        """Lê os tempos de legendas do guia e de arquivos associados a ele."""
+        if self._reference_subtitle_intervals_cache is not None:
+            return self._reference_subtitle_intervals_cache
+        self._reference_subtitle_intervals_cache = []
+        reference = Path(self.video_path)
+        sources = [reference]
+        try:
+            stem = reference.stem.casefold()
+            for candidate in reference.parent.iterdir():
+                name = candidate.stem.casefold()
+                suffix_tokens = re.split(r"[._-]+", name[len(stem):].lstrip("._-"))
+                associated_name = name == stem or name.startswith(
+                    (stem + ".", stem + "_", stem + "-")
+                )
+                if (
+                    candidate.is_file()
+                    and candidate.suffix.lower() in {".srt", ".vtt", ".ass", ".ssa"}
+                    and associated_name
+                    and not {"sync", "synced", "sincronizado", "sincronizada"}.intersection(suffix_tokens)
+                ):
+                    sources.append(candidate)
+        except OSError:
+            pass
+
+        intervals = []
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        for source in sources:
+            if self._cancelled:
+                break
+            try:
+                streams_result = subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(source)],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=20, creationflags=flags,
+                )
+                if streams_result.returncode != 0:
+                    continue
+                streams = json.loads(streams_result.stdout).get("streams", [])
+                text_streams = {
+                    int(stream["index"])
+                    for stream in streams
+                    if stream.get("codec_type") == "subtitle"
+                    and stream.get("codec_name") in {"subrip", "ass", "ssa", "webvtt", "mov_text", "text"}
+                    and not stream.get("disposition", {}).get("forced")
+                }
+                bitmap_streams = {
+                    int(stream["index"])
+                    for stream in streams
+                    if stream.get("codec_type") == "subtitle"
+                    and stream.get("codec_name") in {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
+                    and not stream.get("disposition", {}).get("forced")
+                }
+                if not text_streams and not bitmap_streams:
+                    continue
+                by_stream = {index: [] for index in text_streams | bitmap_streams}
+                if text_streams:
+                    packets_result = subprocess.run(
+                        ["ffprobe", "-v", "error", "-select_streams", "s",
+                         "-show_packets", "-show_entries", "packet=stream_index,pts_time,duration_time",
+                         "-of", "json", str(source)],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=60 if source == reference else 20, creationflags=flags,
+                    )
+                    if packets_result.returncode == 0:
+                        for packet in json.loads(packets_result.stdout).get("packets", []):
+                            try:
+                                index = int(packet["stream_index"])
+                                start = float(packet["pts_time"])
+                                duration = float(packet["duration_time"])
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                            if index in text_streams and 0.0 < duration <= 60.0:
+                                by_stream[index].append((start, start + duration))
+
+                # PGS/DVD não trazem duração no pacote. O quadro com retângulos
+                # abre a legenda; um quadro vazio ou o próximo a encerra.
+                for index in bitmap_streams:
+                    if self._cancelled:
+                        break
+                    try:
+                        frames_result = subprocess.run(
+                            ["ffprobe", "-v", "error", "-select_streams", str(index),
+                             "-show_frames", "-show_entries", "frame=pts_time,num_rects",
+                             "-of", "json", str(source)],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            timeout=60, creationflags=flags,
+                        )
+                    except (OSError, subprocess.TimeoutExpired):
+                        continue
+                    if frames_result.returncode != 0:
+                        continue
+                    active_start = None
+                    for frame in json.loads(frames_result.stdout).get("frames", []):
+                        try:
+                            frame_time = float(frame["pts_time"])
+                            visible = int(frame["num_rects"]) > 0
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        if active_start is not None and 0.0 < frame_time - active_start <= 60.0:
+                            by_stream[index].append((active_start, frame_time))
+                        active_start = frame_time if visible else None
+                # Faixas com poucas falas (por exemplo, legendas de placas)
+                # não descrevem as pausas dos diálogos com segurança.
+                for cues in by_stream.values():
+                    if len(cues) >= 8:
+                        intervals.extend(cues)
+            except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+                continue
+
+        merged = []
+        for start, end in sorted(intervals):
+            if merged and start <= merged[-1][1] + 0.05:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        self._reference_subtitle_intervals_cache = merged
+        return merged
+
+    def _reference_subtitle_gaps(self, left_t, right_t):
+        """Devolve apenas pausas delimitadas por falas legendadas dos dois lados."""
+        intervals = self._reference_subtitle_intervals()
+        return [
+            (previous[1], following[0])
+            for previous, following in zip(intervals, intervals[1:])
+            if following[0] - previous[1] >= 2.0
+            and previous[1] <= right_t and following[0] >= left_t
+        ]
+
+    def _subtitle_support_at(self, time_t):
+        """Uma pausa curta ajuda a desempatar fades, sem deslocar o corte."""
+        for gap_start, gap_end in self._reference_subtitle_gaps(time_t, time_t):
+            if gap_start + 0.25 <= time_t <= gap_end - 0.25 and gap_end - gap_start <= 60.0:
+                return min(3.0, time_t - gap_start, gap_end - time_t)
+        return 0.0
+
+    def _dark_intervals(self, left_t, right_t):
+        """Procura fades pretos apenas entre os níveis de áudio confirmados."""
+        start = max(0.0, float(left_t) - 6.0)
+        end = min(float(self.video_dur), float(right_t) + 6.0)
+        if end - start < 0.2 or self._cancelled:
+            return []
+        cmd = [
+            "ffmpeg", "-hide_banner", "-nostats", "-v", "info",
+            "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
+            "-i", self.video_path, "-map", "0:v:0",
+            "-vf", "scale=320:-2,blackdetect=d=0.20:pic_th=0.95",
+            "-an", "-f", "null", "-",
+        ]
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=max(30.0, min(120.0, (end - start) / 4.0)),
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if result.returncode != 0:
+            return []
+        intervals = []
+        for match in re.finditer(
+            r"black_start:([0-9.]+)\s+black_end:([0-9.]+)", result.stderr
+        ):
+            dark_start = start + float(match.group(1))
+            dark_end = start + float(match.group(2))
+            if 0.2 <= dark_end - dark_start <= 12.0:
+                intervals.append((dark_start, dark_end))
+        return intervals
+
+    def _marker_level_matches(self, t, level, tolerance):
+        """Confirma o nível próximo ao fade sem exigir fala dentro do silêncio."""
+        if t < 0.0 or t + self.REF_LEN > min(self.video_dur, self.audio_dur) - 1.0:
+            return False
+        try:
+            offset, ratio, energy = self._measure(t, level, self.SEARCH_NARROW)
+        except Exception:
+            return False
+        return (
+            ratio >= self.RATIO_JOIN
+            and energy >= self.REFINE_ENERGY
+            and abs(offset - level) <= tolerance
+        )
+
+    def _find_dark_transition(self, raw):
+        """Localiza a quebra no fade somente com os dois níveis validados."""
+        chapters = self._chapter_boundaries()
+        candidates = []
+        level_tolerance = min(
+            max(self.REFINE_VALIDATION_TOL, self.level_tolerance * 2.0),
+            max(0.015, abs(raw["jump"]) * 0.4),
+        )
+        for dark_start, dark_end in self._dark_intervals(raw["left_t"], raw["right_t"]):
+            nearby = [
+                chapter for chapter in chapters
+                if dark_start - 1.0 <= chapter <= dark_end + 1.0
+            ]
+            chapter = min(
+                nearby,
+                key=lambda value: min(abs(value - dark_start), abs(value - dark_end)),
+                default=None,
+            )
+            marker_time = chapter if chapter is not None else (dark_start + dark_end) / 2.0
+            if not raw["left_t"] - 1.0 <= marker_time <= raw["right_t"] + 1.0:
+                continue
+            base = raw["old_level"] if raw["jump"] > 0 else raw["new_level"]
+            audio_cut = marker_time - base
+            snapped = self._snap_cut_to_silence(audio_cut, radius=1.5, max_move=1.5)
+            silence_found = abs(snapped - audio_cut) >= 0.01
+            if not silence_found:
+                # Um corte já no centro do silêncio pode não precisar mover-se.
+                # Sonda 200 ms ao lado para distinguir esse caso de ausência de pausa.
+                probe = audio_cut + 0.2
+                probe_snapped = self._snap_cut_to_silence(probe, radius=1.5, max_move=1.5)
+                silence_found = abs(probe_snapped - probe) >= 0.01
+                if silence_found:
+                    snapped = probe_snapped
+            video_cut = snapped + base
+            if (
+                not silence_found
+                or not dark_start - 0.1 <= video_cut <= dark_end + 0.1
+            ):
+                continue
+            if self._cancelled:
+                return None
+            old_level_matches = self._marker_level_matches(
+                dark_start - 35.0, raw["old_level"], level_tolerance
+            )
+            if not old_level_matches:
+                continue
+            if not self._marker_level_matches(
+                dark_end + 10.0, raw["new_level"], level_tolerance
+            ):
+                continue
+            candidate = (
+                chapter is not None, video_cut, dark_start, dark_end,
+                self._subtitle_support_at(video_cut),
+            )
+            candidates.append(candidate)
+        if not candidates:
+            return None
+        with_chapter = [item for item in candidates if item[0]]
+        pool = with_chapter or candidates
+        if len(pool) == 1:
+            return (*pool[0][:4], False, False)
+        # A legenda só desempata fades sustentados; não cria outro ponto.
+        ranked = sorted(pool, key=lambda item: item[4], reverse=True)
+        if ranked[0][4] > 0.0 and ranked[0][4] - ranked[1][4] >= 0.5:
+            return (*ranked[0][:4], False, True)
+        return None
+
+    def _find_subtitle_transition(self, raw):
+        """Usa uma pausa legendada apenas se os dois níveis de áudio a confirmam."""
+        chapters = self._chapter_boundaries()
+        possible = []
+        for gap_start, gap_end in self._reference_subtitle_gaps(raw["left_t"], raw["right_t"]):
+            gap_duration = gap_end - gap_start
+            if gap_duration > 60.0:
+                continue
+            nearby = [
+                chapter for chapter in chapters
+                if gap_start + 0.5 <= chapter <= gap_end - 0.5
+            ]
+            if nearby:
+                marker_time = min(nearby, key=lambda value: abs(value - raw["time"]))
+            elif gap_duration <= 12.0:
+                marker_time = (gap_start + gap_end) / 2.0
+            else:
+                continue
+            if not raw["left_t"] - 1.0 <= marker_time <= raw["right_t"] + 1.0:
+                continue
+            possible.append((bool(nearby), marker_time, gap_start, gap_end))
+        if not possible or len(possible) > 8:
+            return None
+
+        with_chapter = [item for item in possible if item[0]]
+        pool = with_chapter or possible
+        candidates = []
+        level_tolerance = min(
+            max(self.REFINE_VALIDATION_TOL, self.level_tolerance * 2.0),
+            max(0.015, abs(raw["jump"]) * 0.4),
+        )
+        for _, marker_time, gap_start, gap_end in pool:
+            if self._cancelled:
+                return None
+            base = raw["old_level"] if raw["jump"] > 0 else raw["new_level"]
+            audio_cut = marker_time - base
+            snapped = self._snap_cut_to_silence(audio_cut, radius=1.5, max_move=1.5)
+            if abs(snapped - audio_cut) < 0.01:
+                # O marcador pode já estar no silêncio; testa um ponto vizinho.
+                probe = audio_cut + 0.2
+                probe_snapped = self._snap_cut_to_silence(probe, radius=1.5, max_move=1.5)
+                if abs(probe_snapped - probe) < 0.01:
+                    continue
+                snapped = probe_snapped
+            video_cut = snapped + base
+            if not gap_start + 0.25 <= video_cut <= gap_end - 0.25:
+                continue
+            # Uma pausa sem legenda pode existir longe da emenda. Exige que
+            # trechos curtos próximos ainda mostrem os níveis em lados opostos.
+            if self._classify_refine_point(
+                marker_time - 15.0, raw["old_level"], raw["new_level"]
+            ) != "old":
+                continue
+            if self._classify_refine_point(
+                marker_time + 5.0, raw["old_level"], raw["new_level"]
+            ) != "new":
+                continue
+            if not self._marker_level_matches(
+                marker_time - 35.0, raw["old_level"], level_tolerance
+            ):
+                continue
+            if not self._marker_level_matches(
+                marker_time + 10.0, raw["new_level"], level_tolerance
+            ):
+                continue
+            candidates.append((video_cut, gap_start, gap_end))
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _snap_cut_to_silence(self, cut, radius=4.0, max_move=4.0):
         """Procura um trecho de silêncio perto do ponto de corte no áudio dublado.
         Se encontrar, move o corte para esse trecho. Caso contrário, mantém o corte."""
-        if self.quick:
-            return cut
         return ajustar_corte_para_silencio(
             self.audio_path,
             self.audio_dur,
             self.target_audio_idx,
             cut,
+            radius,
+            max_move,
+            cancel_check=lambda: self._cancelled,
         )
 
     def run(self):
         try:
             anchor_dur = min(self.video_dur, self.audio_dur)
             if anchor_dur < 240.0:
-                self.finished.emit({"ok": False, "reason": "curto", "anchors": []})
+                self.finished.emit({
+                    "ok": False,
+                    "reason": "curto",
+                    "anchors": [],
+                    "min_variation": self.min_variation,
+                    "min_negative_variation": self.min_negative_variation,
+                    "level_tolerance": self.level_tolerance,
+                })
                 return
             inicio = min(180.0, anchor_dur * 0.10)
             fim = anchor_dur * 0.90
             if fim - inicio < 600.0:
                 inicio, fim = 0.0, anchor_dur
-            max_anc = 16 if self.quick else 40
-            passo_min = 120.0 if self.quick else 60.0
+            max_anc = 40
+            passo_min = 60.0
             # CORREÇÃO: margem de segurança para o último ponto nunca cair
             # além do fim do arquivo (evita extração vazia).
             limite = max(inicio + 10.0, min(fim, anchor_dur - 10.0) - self.REF_LEN)
@@ -408,13 +939,14 @@ class SegmentedSyncWorker(QThread):
                 if self._cancelled:
                     self.error.emit(tr("op_cancelada_usuario"))
                     return
-                self.progress.emit(tr("seg_progress"), int(5 + 90 * (i + 1) / len(pontos)))
+                self.progress.emit(tr("temporal_progress"), int(5 + 90 * (i + 1) / len(pontos)))
                 off_show = None
                 if cur < 0:
                     st0 = max(0.0, t - 150.0)
                     off, ratio, energy = calculate_sync_offset_detail(
                         self.video_path, self.audio_path, t, st0, 120.0, 420.0,
-                        self.video_audio_idx, self.target_audio_idx)
+                        self.video_audio_idx, self.target_audio_idx,
+                        cancel_check=lambda: self._cancelled)
                     off_show = off
                     if ratio >= self.RATIO_JOIN and energy >= self.ENERGY_MIN:
                         levels.append({"value": off, "count": 1, "confirmed": False})
@@ -427,7 +959,7 @@ class SegmentedSyncWorker(QThread):
                 off, ratio, energy = self._measure(t, levels[cur]["value"], self.SEARCH_NARROW)
                 off_show = off
                 if ratio >= self.RATIO_JOIN and energy >= self.ENERGY_MIN \
-                        and abs(off - levels[cur]["value"]) <= self.LEVEL_TOL:
+                        and abs(off - levels[cur]["value"]) <= self.level_tolerance:
                     levels[cur]["count"] += 1
                     if levels[cur]["count"] >= 2:
                         levels[cur]["confirmed"] = True
@@ -435,13 +967,23 @@ class SegmentedSyncWorker(QThread):
                     pending = None
                     measured.append({"t": t, "offset": off})
                     continue
+                if pending is None:
+                    recovered = self._retry_nearby_level(t, levels[cur]["value"])
+                    if recovered is not None:
+                        retry_t, off, ratio, energy = recovered
+                        levels[cur]["count"] += 1
+                        if levels[cur]["count"] >= 2:
+                            levels[cur]["confirmed"] = True
+                        assigned.append(cur)
+                        measured.append({"t": retry_t, "offset": off, "retried": True})
+                        continue
                 hit = None
                 for L in range(len(levels)):
                     if L == cur or not levels[L]["confirmed"]:
                         continue
                     offL, rL, eL = self._measure(t, levels[L]["value"], self.SEARCH_NARROW)
                     if rL >= self.RATIO_JOIN and eL >= self.ENERGY_MIN \
-                            and abs(offL - levels[L]["value"]) <= self.LEVEL_TOL:
+                            and abs(offL - levels[L]["value"]) <= self.level_tolerance:
                         hit = L
                         off = offL
                         off_show = off
@@ -456,7 +998,7 @@ class SegmentedSyncWorker(QThread):
                 if pending is not None:
                     offp, rp, ep = self._measure(t, pending["value"], self.SEARCH_NARROW)
                     if rp >= self.RATIO_JOIN and ep >= self.ENERGY_MIN \
-                            and abs(offp - pending["value"]) <= self.LEVEL_TOL:
+                            and abs(offp - pending["value"]) <= self.level_tolerance:
                         levels.append({"value": (pending["value"] + offp) / 2.0, "count": 2, "confirmed": True})
                         newL = len(levels) - 1
                         assigned[pending["idx"]] = newL
@@ -466,6 +1008,19 @@ class SegmentedSyncWorker(QThread):
                         off_show = offp
                         pending = None
                         measured.append({"t": t, "offset": offp})
+                        continue
+                    recovered = self._retry_nearby_level(t, pending["value"])
+                    if recovered is not None:
+                        retry_t, offp, rp, ep = recovered
+                        levels.append({"value": (pending["value"] + offp) / 2.0, "count": 2, "confirmed": True})
+                        newL = len(levels) - 1
+                        assigned[pending["idx"]] = newL
+                        measured[pending["idx"]]["offset"] = pending["value"]
+                        assigned.append(newL)
+                        cur = newL
+                        off_show = offp
+                        pending = None
+                        measured.append({"t": retry_t, "offset": offp, "retried": True})
                         continue
                     pending = None
                 offw, rw, ew = self._measure(t, levels[cur]["value"], self.SEARCH_WIDE)
@@ -479,14 +1034,28 @@ class SegmentedSyncWorker(QThread):
                 if vals:
                     levels[L]["value"] = float(np.median(vals))
             raw_transitions = []
+            transient_changes_ignored = 0
             prevL, prevT = None, None
+            level_change_count = 0
             for i in range(len(assigned)):
                 L = assigned[i]
                 if L < 0:
                     continue
                 if prevL is not None and L != prevL:
+                    is_first_boundary = level_change_count == 0
+                    level_change_count += 1
+                    if not self._level_change_has_anchor_support(
+                        levels[prevL]["count"],
+                        levels[L]["count"],
+                        is_first_boundary,
+                    ):
+                        transient_changes_ignored += 1
+                        prevL, prevT = L, measured[i]["t"]
+                        continue
                     jump = levels[L]["value"] - levels[prevL]["value"]
-                    if abs(jump) >= self.MIN_LISTA:
+                    # A subtração pode representar −50 ms como −49,99999999999999 ms.
+                    negative_limit = -self.min_negative_variation + 1e-9
+                    if jump >= self.min_variation or jump <= negative_limit:
                         raw_transitions.append({
                             "time": (prevT + measured[i]["t"]) / 2.0,
                             "jump": float(jump),
@@ -497,12 +1066,15 @@ class SegmentedSyncWorker(QThread):
                         })
                 prevL, prevT = L, measured[i]["t"]
             transitions_refined = []
+            rejected_transitions = []
             for idx, raw in enumerate(raw_transitions):
                 if self._cancelled:
                     self.error.emit(tr("op_cancelada_usuario"))
                     return
-                if not self.quick and raw_transitions:
-                    self.progress.emit(tr("seg_progress"), int(95 + 3 * (idx + 1) / len(raw_transitions)))
+                self.progress.emit(
+                    tr("temporal_progress"),
+                    int(95 + 3 * (idx + 1) / len(raw_transitions)),
+                )
                 t_refined = self._refine_transition_time(
                     raw["left_t"],
                     raw["right_t"],
@@ -510,11 +1082,72 @@ class SegmentedSyncWorker(QThread):
                     raw["new_level"],
                     raw["time"]
                 )
+                locally_valid = self._refined_transition_is_locally_valid(
+                    t_refined,
+                    raw["left_t"],
+                    raw["right_t"],
+                    raw["old_level"],
+                    raw["new_level"],
+                )
+                # Em intervalos curtos ou saltos pequenos, o refinamento devolve
+                # o ponto médio sem procurar a emenda; o fade pode ser mais preciso.
+                used_midpoint = (
+                    raw["right_t"] - raw["left_t"] <= self.REFINE_GAP_MIN
+                    or abs(raw["jump"]) < 0.250
+                )
+                if not locally_valid or used_midpoint:
+                    marker = self._find_dark_transition(raw)
+                    if marker is not None:
+                        _, marker_time, dark_start, dark_end, estimated, subtitle_assisted = marker
+                        transitions_refined.append({
+                            "time": float(marker_time),
+                            "jump": raw["jump"],
+                            "left_t": raw["left_t"],
+                            "right_t": raw["right_t"],
+                            "dark_interval": (dark_start, dark_end),
+                            "estimated": estimated,
+                            "subtitle_support": "fade_tiebreak" if subtitle_assisted else None,
+                        })
+                        continue
+                    subtitle_marker = self._find_subtitle_transition(raw)
+                    if subtitle_marker is not None:
+                        marker_time, gap_start, gap_end = subtitle_marker
+                        transitions_refined.append({
+                            "time": float(marker_time),
+                            "jump": raw["jump"],
+                            "left_t": raw["left_t"],
+                            "right_t": raw["right_t"],
+                            "subtitle_interval": (gap_start, gap_end),
+                            "subtitle_support": "pause",
+                            # Sem fade, mantém a indicação de revisão manual.
+                            "estimated": True,
+                        })
+                        continue
+                if not locally_valid:
+                    rejected_transitions.append({
+                        "time": float(raw["time"]),
+                        "refined_time": float(t_refined),
+                        "jump": raw["jump"],
+                        "reason": "local_validation",
+                    })
+                    # O refinamento não foi confiável, mas os níveis anterior
+                    # e posterior foram confirmados. Mantém a quebra no ponto
+                    # médio da grade como estimativa manual, em vez de ocultar
+                    # uma mudança real de sincronia.
+                    transitions_refined.append({
+                        "time": float(raw["time"]),
+                        "jump": raw["jump"],
+                        "left_t": raw["left_t"],
+                        "right_t": raw["right_t"],
+                        "estimated": True,
+                    })
+                    continue
                 transitions_refined.append({
                     "time": float(t_refined),
                     "jump": raw["jump"],
                     "left_t": raw["left_t"],
                     "right_t": raw["right_t"],
+                    "estimated": False,
                 })
             first_level = next((assigned[i] for i in range(len(assigned)) if assigned[i] >= 0), None)
             first_offset = levels[first_level]["value"] if first_level is not None else 0.0
@@ -523,24 +1156,25 @@ class SegmentedSyncWorker(QThread):
             for trn in transitions_refined:
                 off_after = cum + trn["jump"]
                 base = cum if trn["jump"] > 0 else off_after
-                s_original = trn["time"] - base
-                s_candidate = self._snap_cut_to_silence(s_original) if not self.quick else s_original
-                time_candidate = s_candidate + base
-                # Se o snap jogar a transição para fora do intervalo refinado, volta ao original.
-                if time_candidate < trn["left_t"] - 1.0 or time_candidate > trn["right_t"] + 1.0:
-                    s_candidate = s_original
-                # Se o snap criar corte inválido, volta ao original.
-                if s_candidate <= s_prev + 0.5 or s_candidate >= self.audio_dur - 0.5:
-                    s_candidate = s_original
-                # Se mesmo o original for inválido, a correção não pode ser aplicada.
+                # Converte a régua do vídeo para a dublagem sem mover a quebra.
+                s_candidate = trn["time"] - base
+                # Uma posição inválida impede a aplicação; não escolhe outra.
                 if s_candidate <= s_prev + 0.5 or s_candidate >= self.audio_dur - 0.5:
                     cuts_ok = False
                     break
-                trn["time"] = float(s_candidate + base)
                 cuts.append(float(s_candidate))
                 cum = off_after
                 s_prev = s_candidate
-            transitions = [{"time": trn["time"], "jump": trn["jump"]} for trn in transitions_refined]
+            transitions = [
+                {
+                    "time": trn["time"],
+                    "jump": trn["jump"],
+                    "estimated": bool(trn.get("estimated", False)),
+                    # Diagnóstico para o log; não interfere na escolha do corte.
+                    "subtitle_support": trn.get("subtitle_support"),
+                }
+                for trn in transitions_refined
+            ]
             assigned_idx = [i for i in range(len(assigned)) if assigned[i] >= 0]
             coverage = len(assigned_idx) / max(1, len(assigned))
             residuals = [abs(measured[i]["offset"] - levels[assigned[i]]["value"]) * 1000.0 for i in assigned_idx]
@@ -590,9 +1224,16 @@ class SegmentedSyncWorker(QThread):
                 "largest_jump": largest,
                 "amplitude": amplitude,
                 "transitions": transitions,
+                "rejected_transitions": rejected_transitions,
+                "anchor_retry_attempts": self._anchor_retry_attempts,
+                "anchor_retry_recovered": self._anchor_retry_recovered,
+                "transient_changes_ignored": transient_changes_ignored,
                 "cuts": cuts,
                 "cuts_ok": cuts_ok,
                 "first_offset": first_offset,
+                "min_variation": self.min_variation,
+                "min_negative_variation": self.min_negative_variation,
+                "level_tolerance": self.level_tolerance,
             })
         except Exception as e:
             if self._cancelled:
@@ -618,24 +1259,31 @@ class FFmpegWorker(QThread):
     def cancel(self):
         self._is_cancelled = True
         if self.process:
-            self.process.terminate()
+            terminate_process_async(self.process)
+
+    def _working_output_path(self) -> Path:
+        return working_output_path(self.output_path)
+
+    def _working_command(self, working_output: Path) -> list:
+        command = list(self.cmd)
+        final = os.path.normcase(os.path.abspath(str(self.output_path)))
+        for index in range(len(command) - 1, -1, -1):
+            candidate = command[index]
+            if not isinstance(candidate, (str, os.PathLike)):
+                continue
+            if os.path.normcase(os.path.abspath(str(candidate))) == final:
+                command[index] = str(working_output)
+                return command
+        raise RuntimeError(tr("ffmpeg_expected_output_missing"))
 
     def run(self):
+        working_output = None
         try:
-            creationflags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            self.process = subprocess.Popen(
-                self.cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                universal_newlines=True,
-                encoding='utf-8',
-                errors='replace',
-                creationflags=creationflags
-            )
+            working_output = self._working_output_path()
+            command = self._working_command(working_output)
             start_time = time.time()
-            for line in self.process.stdout:
-                if self._is_cancelled:
-                    break
+
+            def on_line(line):
                 if 'out_time_us=' in line:
                     us_str = line.strip().split('=')[1]
                     if us_str.lstrip('-').isdigit():
@@ -647,25 +1295,25 @@ class FFmpegWorker(QThread):
                         faltam_texto = tr("prog_faltam").format(tempo=f"{rem_h:02d}:{rem_m:02d}:{rem_s:02d}")
                         msg = f"{self.stage_text}    {faltam_texto}" if self.stage_text else faltam_texto
                         self.progress.emit(msg, percent)
-            self.process.wait()
+            result = run_streaming(
+                command, on_line, cancel_check=lambda: self._is_cancelled,
+                on_started=lambda process: setattr(self, "process", process),
+            )
             if self._is_cancelled:
                 self.error.emit(tr("op_cancelada_usuario"))
-                if os.path.exists(self.output_path):
-                    try:
-                        os.remove(self.output_path)
-                    except Exception:
-                        pass
-            elif self.process.returncode != 0:
-                if self.process.returncode in (-28, 4294967268):
+            elif result.returncode != 0:
+                if result.returncode in (-28, 4294967268):
                     self.error.emit(tr("falha_espaco"))
                 else:
-                    self.error.emit(tr("falha_ffmpeg_codigo").format(code=self.process.returncode))
-                if os.path.exists(self.output_path):
-                    try:
-                        os.remove(self.output_path)
-                    except Exception:
-                        pass
+                    self.error.emit(tr("falha_ffmpeg_codigo").format(code=result.returncode))
             else:
+                commit_output_file(working_output, self.output_path,
+                                   "O FFmpeg não produziu um arquivo de saída válido.")
                 self.finished.emit(self.output_path)
+        except InterruptedError:
+            self.error.emit(tr("op_cancelada_usuario"))
         except Exception as e:
             self.error.emit(str(e))
+        finally:
+            self.process = None
+            remove_output_file(working_output)

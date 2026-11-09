@@ -1,17 +1,25 @@
+import re
+
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QLabel, QDialog, QTableWidget,
     QTableWidgetItem, QPushButton, QHBoxLayout, QHeaderView, QFileDialog,
-    QProgressBar, QTextEdit
+    QProgressBar, QTextEdit, QApplication, QSizePolicy, QCheckBox
 )
-from PySide6.QtCore import Qt, Signal, QEvent
+from PySide6.QtCore import Qt, QSize, Signal, QEvent, QTimer
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from ui.styles import configurar_barra_progresso, tema_cobalto_ativo
 from utils.translations import tr
+from utils.audio_track_language import audio_track_language
+from ui.widgets.batch_project_icons import project_action_icon
 
 class DragDropCard(QFrame):
     file_dropped = Signal(str)
+    files_dropped = Signal(list)
     file_cleared = Signal()
+    right_clicked = Signal()
 
-    def __init__(self, title: str, icon_text: str):
+    def __init__(self, title: str, icon_text: str, allow_multiple: bool = False,
+                 file_filter_key: str = "filtro_midia_legendas", *, icon_name: str | None = None):
         super().__init__()
         self.setAcceptDrops(True)
         self.setObjectName("DDCard")
@@ -19,18 +27,32 @@ class DragDropCard(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._current_style = ""
         self._has_file = False
+        self.allow_multiple = allow_multiple
+        self.file_filter_key = file_filter_key
+        self._icon_name = icon_name
+        self._right_click_timer = QTimer(self)
+        self._right_click_timer.setSingleShot(True)
+        app = QApplication.instance()
+        self._right_click_timer.setInterval(
+            app.doubleClickInterval() if app else 400
+        )
+        self._right_click_timer.timeout.connect(self.right_clicked.emit)
 
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(5)
 
-        self.icon_label = QLabel(icon_text)
+        self.icon_label = QLabel("" if icon_name else icon_text)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if icon_name:
+            self.icon_label.setFixedSize(24, 24)
         self.title_label = QLabel(title)
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.title_label.installEventFilter(self)
         self.info_label = QLabel(tr("card_hint"))
         self.info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.info_label.setWordWrap(True)
+        self.info_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         title_layout = QHBoxLayout()
         title_layout.setContentsMargins(0, 0, 0, 0)
@@ -65,7 +87,12 @@ class DragDropCard(QFrame):
 
     def set_theme(self, is_dark: bool):
         self.is_dark = is_dark
-        if is_dark:
+        if is_dark and tema_cobalto_ativo():
+            self.bg_normal, self.bg_hover, self.bg_active = "#101826", "#122d2c", "#101826"
+            self.border_normal, self.title_color, self.info_color = "#202a3b", "#9aa8ba", "#9aa8ba"
+            self.border_hover = "#22c55e"
+            self.accent_color = "#22c55e"
+        elif is_dark:
             self.bg_normal, self.bg_hover, self.bg_active = "#222223", "#2b2c30", "#222223"
             self.border_normal, self.title_color, self.info_color = "#665a43", "#e7d9b8", "#beb18f"
             self.border_hover = "#c9a968"
@@ -78,9 +105,15 @@ class DragDropCard(QFrame):
 
         self.title_label.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {self.title_color};")
         self.icon_label.setStyleSheet(f"font-size: 20px; color: {self.title_color};")
+        if self._icon_name:
+            icon = project_action_icon(
+                self._icon_name, self.title_color, self.title_color, size=24, stroke_width=1.8,
+            )
+            # A amostra 3x mantém o traço nítido também em telas de alta densidade.
+            self.icon_label.setPixmap(icon.pixmap(QSize(24, 24), 3.0))
 
         if self._has_file:
-            self.update_info(self.info_label.text())
+            self.update_info(self.info_label.text(), self.info_label.toolTip())
         else:
             self._current_style = (
                 f"#DDCard {{ border: 2px dashed {self.border_normal}; border-radius: 10px; "
@@ -92,8 +125,15 @@ class DragDropCard(QFrame):
 
     def update_info(self, text: str, tooltip: str = ""):
         self._has_file = True
+        # Permite quebrar nomes extensos nos separadores, sem alargar o cartão.
+        first_line, separator, details = text.partition("<br>")
+        first_line = re.sub(
+            r"<[^>]*>|[._/\\-](?!\u200b)",
+            lambda match: (match.group(0) if match.group(0).startswith("<")
+                           else match.group(0) + "\u200b"), first_line)
+        text = first_line + separator + details
         self.info_label.setText(text)
-        self.setToolTip(tooltip)
+        self.setToolTip("")
         self.info_label.setToolTip(tooltip)
         self.info_label.setStyleSheet(f"color: {self.accent_color}; font-weight: bold; font-size: 12px;")
         hover_border = getattr(self, "border_hover", "#007acc")
@@ -122,23 +162,47 @@ class DragDropCard(QFrame):
             self.setStyleSheet(f"#DDCard {{ border: 2px dashed {self.border_normal}; border-radius: 10px; background-color: {self.bg_normal}; }}")
 
     def dropEvent(self, event: QDropEvent):
-        for url in event.mimeData().urls():
-            file_path = url.toLocalFile()
-            if file_path:
-                self.file_dropped.emit(file_path)
-                break
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.toLocalFile()]
+        if not paths:
+            return
+        if self.allow_multiple:
+            self.files_dropped.emit(paths)
+        else:
+            self.file_dropped.emit(paths[0])
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            file_path, _ = QFileDialog.getOpenFileName(self, tr("dlg_selecionar_arquivo"), "", tr("filtro_midia"))
-            if file_path:
-                self.file_dropped.emit(file_path)
-        elif event.button() == Qt.MouseButton.RightButton:
-            if self._has_file:
-                self.file_cleared.emit()
+            if self.allow_multiple:
+                paths, _ = QFileDialog.getOpenFileNames(
+                    self,
+                    tr("dlg_selecionar_arquivo"),
+                    "",
+                    tr(self.file_filter_key),
+                )
+                if paths:
+                    self.files_dropped.emit(paths)
+            else:
+                file_path, _ = QFileDialog.getOpenFileName(self, tr("dlg_selecionar_arquivo"), "", tr("filtro_midia"))
+                if file_path:
+                    self.file_dropped.emit(file_path)
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.RightButton and self._has_file:
+            self._right_click_timer.start()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton and self._has_file:
+            self._right_click_timer.stop()
+            self.file_cleared.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 class TrackSelectionDialog(QDialog):
-    def __init__(self, streams: list, parent=None):
+    def __init__(self, streams: list, parent=None, *, allow_remember_language: bool = False):
         super().__init__(parent)
         self.setWindowTitle(tr("dlg_faixa_titulo"))
         self.setMinimumWidth(500)
@@ -185,6 +249,19 @@ class TrackSelectionDialog(QDialog):
         self.table.cellDoubleClicked.connect(self._select_row)
         layout.addWidget(self.table, 1)
 
+        self.remember_language_checkbox = None
+        if allow_remember_language:
+            self.remember_language_checkbox = QCheckBox(tr("batch_remember_reference_language"))
+            self.remember_language_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.remember_language_checkbox.setMinimumWidth(
+                self.remember_language_checkbox.sizeHint().width()
+            )
+            layout.addWidget(self.remember_language_checkbox)
+            self.table.currentCellChanged.connect(
+                lambda *_: self._update_remember_language(streams)
+            )
+            self._update_remember_language(streams)
+
         btn_layout = QHBoxLayout()
         self.btn_select = QPushButton(tr("btn_selecionar_faixa"))
         self.btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -192,6 +269,20 @@ class TrackSelectionDialog(QDialog):
         btn_layout.addStretch()
         btn_layout.addWidget(self.btn_select)
         layout.addLayout(btn_layout)
+
+    def _update_remember_language(self, streams: list) -> None:
+        known_language = bool(streams and audio_track_language(streams[self.get_selected_index()]))
+        self.remember_language_checkbox.setEnabled(known_language)
+        if not known_language:
+            self.remember_language_checkbox.setChecked(False)
+        self.remember_language_checkbox.setToolTip(tr(
+            "batch_remember_reference_language_hint" if known_language
+            else "batch_remember_reference_language_unavailable"
+        ))
+
+    def get_remember_language(self) -> bool:
+        checkbox = self.remember_language_checkbox
+        return bool(checkbox and checkbox.isEnabled() and checkbox.isChecked())
 
     def _select_row(self, row: int, column: int) -> None:
         """Confirma a faixa clicada duas vezes, como alternativa ao botão."""
@@ -213,7 +304,11 @@ class FFmpegInstallerDialog(QDialog):
 
         layout = QVBoxLayout(self)
         self.progress_lbl = QLabel(tr("dlg_ffmpeg_preparando"))
+        self.progress_lbl.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         self.progress_bar = QProgressBar()
+        configurar_barra_progresso(self.progress_bar)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.log_text = QTextEdit()

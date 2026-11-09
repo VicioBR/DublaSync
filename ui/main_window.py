@@ -6,23 +6,55 @@ import re
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QTabWidget, QPushButton, QProgressBar, QLabel,
                                QTextEdit, QTextBrowser, QSplitter, QSizePolicy,
-                               QMenu, QApplication, QToolTip, QTabBar, QStyle,
-                               QStyleOptionTab, QStylePainter)
-from PySide6.QtCore import Qt, QPoint, QSettings, Signal, QObject, QEvent, QUrl
+                               QMenu, QApplication, QToolTip, QTabBar, QFileDialog,
+                               QMessageBox, QDialog, QToolButton)
+from PySide6.QtCore import (
+    Qt, QRectF, QSettings, Signal, QObject, QEvent, QIODevice, QSaveFile, QUrl,
+    QStandardPaths, QTimer,
+)
 from PySide6.QtGui import (QAction, QActionGroup, QPalette, QColor, QImage,
-                           QPainter, QPen, QPolygon, QCursor, QDesktopServices)
+                           QPainter, QCursor, QDesktopServices,
+                           QFontMetrics)
 from ui.components import DragDropCard
+from ui.batch_sync import BatchSyncTab
+from ui.extraction import ExtractionTab
+from ui.settings import SettingsTab
+from ui.dialogs.temporal_analysis_dialogs import TemporalThresholdDialog, SegmentedThresholdDialog
+from ui.dialogs.reset_settings import RESET_SETTINGS_GROUPS, ResetSettingsDialog
+from utils.mpv_texts import mpv_text
+from ui.widgets.theme_arrows import draw_theme_arrow, draw_theme_chevron
+from ui.widgets.activity_scroll_area import install_activity_scrollbars
+from ui.widgets.window_layout import install_half_screen_resize
+from ui.widgets.tooltips import set_global_tooltip_style
 from ui.styles import (
+    configurar_barra_progresso,
     obter_estilo_botoes_global,
     obter_estilo_abas,
     obter_estilo_btn_analyze,
-    obter_estilo_btn_convert,
     obter_estilo_btn_cancel,
     obter_estilo_btn_mux,
     obter_estilo_btn_segmented,
+    obter_estilo_btn_temporal,
     obter_estilo_btn_sync_audio,
+    obter_estilo_btn_utilitario,
+    obter_paleta_checkbox,
+    tema_cobalto_ativo,
 )
 from utils.translations import tr, set_idioma, get_idioma, carregar_idioma_salvo, IDIOMAS
+from utils.output_directory import (
+    OutputDirectoryError,
+    configured_output_directory,
+    save_output_directory,
+    sync_output_directory,
+    sync_output_directory_for,
+    validate_output_directory,
+)
+from utils.temporal_threshold import (
+    DEFAULT_NEGATIVE_VARIATION_MS, DEFAULT_VARIATION_MS,
+    clamp_negative_variation_seconds, clamp_variation_seconds, format_variation_limits,
+)
+from utils.segmented_texts import tr as tr_trechos
+from utils import segmented_threshold
 
 CHAVE_PIX = "552b40d1-d2ab-49bb-8485-96d5b8931dfc"
 
@@ -45,57 +77,43 @@ class HandCursorFilter(QObject):
     """Garante cursor interativo de mãozinha (PointingHandCursor) em todos os botões."""
     def eventFilter(self, watched, event):
         if event.type() in (QEvent.Type.Show, QEvent.Type.Polish):
-            if isinstance(watched, QPushButton):
+            if isinstance(watched, (QPushButton, QToolButton)):
                 watched.setCursor(Qt.CursorShape.PointingHandCursor)
         return super().eventFilter(watched, event)
 
 
-class MenuActionTabBar(QTabBar):
-    """Exibe uma aba de ação como selecionada sem alterar o conteúdo aberto."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._menu_action_index = -1
-        self._menu_action_active = False
-
-    def set_menu_action_index(self, index: int):
-        self._menu_action_index = index
-        self.updateGeometry()
-        self.update()
-
-    def set_menu_action_active(self, active: bool):
-        if self._menu_action_active != active:
-            self._menu_action_active = active
-            self.update()
-
-    def paintEvent(self, event):
-        painter = QStylePainter(self)
-        current_index = self.currentIndex()
-        for index in range(self.count()):
-            selected = index == current_index
-            if self._menu_action_active:
-                if index == current_index:
-                    selected = False
-                elif index == self._menu_action_index:
-                    selected = True
-            self._draw_tab(painter, index, selected)
-        painter.end()
+class ContentTabBar(QTabBar):
+    """Mantém os rótulos legíveis em todas as abas de conteúdo."""
 
     def tabSizeHint(self, index: int):
         size = super().tabSizeHint(index)
-        if index == self._menu_action_index:
-            size.setWidth(size.width() + 12)
+        # A aba ativa usa negrito. Medir apenas a fonte normal faz o rótulo
+        # selecionado avançar sobre as bordas e cortar o primeiro/último caractere.
+        selected_font = self.font()
+        selected_font.setBold(True)
+        selected_text_width = QFontMetrics(selected_font).horizontalAdvance(
+            self.tabText(index)
+        )
+        required_width = selected_text_width + 36
+        size.setWidth(max(size.width(), required_width))
         return size
 
-    def _draw_tab(self, painter: QStylePainter, index: int, selected: bool):
-        option = QStyleOptionTab()
-        self.initStyleOption(option, index)
-        if selected:
-            option.state |= QStyle.StateFlag.State_Selected
-        else:
-            option.state &= ~QStyle.StateFlag.State_Selected
-        painter.drawControl(QStyle.ControlElement.CE_TabBarTab, option)
+    def minimumTabSizeHint(self, index: int):
+        # Sem isto, o QTabBar pode escolher seu mínimo interno e truncar o
+        # primeiro e o último caracteres, mesmo com a largura preferida maior.
+        return self.tabSizeHint(index)
 
+
+class AboutTextBrowser(QTextBrowser):
+    """Mantém o cursor de seleção no texto e a mãozinha nos links."""
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        over_link = (not event.buttons() & Qt.MouseButton.LeftButton
+                     and self.anchorAt(event.position().toPoint()))
+        self.viewport().setCursor(
+            Qt.CursorShape.PointingHandCursor if over_link else Qt.CursorShape.IBeamCursor
+        )
 
 
 def _criar_seta_scrollbar(direcao: str, cor: str, nome_arquivo: str) -> str:
@@ -105,16 +123,20 @@ def _criar_seta_scrollbar(direcao: str, cor: str, nome_arquivo: str) -> str:
     img = QImage(10, 10, QImage.Format_ARGB32)
     img.fill(QColor(0, 0, 0, 0))
     painter = QPainter(img)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor(cor))
-    painter.setPen(Qt.PenStyle.NoPen)
-    pontos = {
-        "up": [QPoint(5, 1), QPoint(9, 8), QPoint(1, 8)],
-        "down": [QPoint(5, 9), QPoint(1, 2), QPoint(9, 2)],
-        "left": [QPoint(1, 5), QPoint(8, 1), QPoint(8, 9)],
-        "right": [QPoint(9, 5), QPoint(2, 1), QPoint(2, 9)],
-    }[direcao]
-    painter.drawPolygon(QPolygon(pontos))
+    draw_theme_arrow(painter, direcao, cor, QRectF(0, 0, 10, 10))
+    painter.end()
+    img.save(caminho, "PNG")
+    return caminho
+
+
+def _criar_seta_campo(direcao: str, cor: str, nome_arquivo: str) -> str:
+    caminho = os.path.join(tempfile.gettempdir(), nome_arquivo).replace(os.sep, '/')
+    if os.path.exists(caminho):
+        return caminho
+    img = QImage(10, 10, QImage.Format_ARGB32)
+    img.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(img)
+    draw_theme_chevron(painter, direcao, cor, QRectF(0, 0, 10, 10))
     painter.end()
     img.save(caminho, "PNG")
     return caminho
@@ -124,24 +146,59 @@ def _criar_icone_check(cor: str, nome_arquivo: str, cor_borda: str = None) -> st
     caminho = os.path.join(tempfile.gettempdir(), nome_arquivo).replace(os.sep, '/')
     if os.path.exists(caminho):
         return caminho
-    img = QImage(14, 14, QImage.Format_ARGB32)
-    img.fill(QColor(0, 0, 0, 0))
-    painter = QPainter(img)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pontos = QPolygon([QPoint(2, 7), QPoint(5, 11), QPoint(12, 3)])
+
+    cor_check = html.escape(cor, quote=True)
+    elementos = []
     if cor_borda:
-        painter.setPen(QPen(QColor(cor_borda), 4.0, Qt.PenStyle.SolidLine,
-                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawPolyline(pontos)
-        painter.setPen(QPen(QColor(cor), 2.0, Qt.PenStyle.SolidLine,
-                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawPolyline(pontos)
-    else:
-        painter.setPen(QPen(QColor(cor), 2.0, Qt.PenStyle.SolidLine,
-                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawPolyline(pontos)
-    painter.end()
-    img.save(caminho, "PNG")
+        elementos.append(
+            '<path d="M 2 7 L 5 11 L 12 3" fill="none" '
+            f'stroke="{html.escape(cor_borda, quote=True)}" stroke-width="4" '
+            'stroke-linecap="round" stroke-linejoin="round"/>'
+        )
+    elementos.append(
+        '<path d="M 2 7 L 5 11 L 12 3" fill="none" '
+        f'stroke="{cor_check}" stroke-width="2" '
+        'stroke-linecap="round" stroke-linejoin="round"/>'
+    )
+    svg = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" '
+        'viewBox="0 0 14 14">'
+        f'{"".join(elementos)}'
+        '</svg>'
+    ).encode("utf-8")
+    arquivo = QSaveFile(caminho)
+    if not arquivo.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(f"Não foi possível criar o ícone vetorial: {caminho}")
+    if arquivo.write(svg) != len(svg) or not arquivo.commit():
+        arquivo.cancelWriting()
+        raise OSError(f"Não foi possível salvar o ícone vetorial: {caminho}")
+    return caminho
+
+
+def _criar_icone_radio(cor_anel: str, nome_arquivo: str,
+                       cor_centro: str = None) -> str:
+    """Cria o indicador circular compartilhado pelos botões de opção."""
+    caminho = os.path.join(tempfile.gettempdir(), nome_arquivo).replace(os.sep, '/')
+    if os.path.exists(caminho):
+        return caminho
+    anel = html.escape(cor_anel, quote=True)
+    centro = (f'<circle cx="10" cy="10" r="4" fill="{html.escape(cor_centro, quote=True)}"/>'
+              if cor_centro else "")
+    svg = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" '
+        'viewBox="0 0 20 20">'
+        f'<circle cx="10" cy="10" r="8.3" fill="none" stroke="{anel}" '
+        'stroke-width="1.8"/>'
+        f'{centro}</svg>'
+    ).encode("utf-8")
+    arquivo = QSaveFile(caminho)
+    if not arquivo.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(f"Não foi possível criar o indicador circular: {caminho}")
+    if arquivo.write(svg) != len(svg) or not arquivo.commit():
+        arquivo.cancelWriting()
+        raise OSError(f"Não foi possível salvar o indicador circular: {caminho}")
     return caminho
 
 
@@ -168,16 +225,21 @@ class ResultLabel(QLabel):
     def _aplicar_estilo(self, text: str):
         # Mantém o painel central visível contra o fundo da tela, no mesmo
         # tom dos cartões de arquivo.
-        bg_color = "#222223" if self.is_dark else "#fffdf8"
-        text_color_normal = "#e7d9b8" if self.is_dark else "#443b32"
-        text_color_watermark = "#71654d" if self.is_dark else "#d4c6b3"
+        cobalt = self.is_dark and tema_cobalto_ativo()
+        bg_color = "#101826" if cobalt else "#222223" if self.is_dark else "#fffdf8"
+        text_color_normal = "#9aa8ba" if cobalt else "#e7d9b8" if self.is_dark else "#443b32"
+        text_color_watermark = (
+            "rgba(100, 116, 139, 128)" if cobalt
+            else "rgba(113, 101, 77, 128)" if self.is_dark
+            else "rgba(212, 198, 179, 128)"
+        )
         if text in self.MENSAGENS_MARCA_DAGUA:
             self.setAlignment(Qt.AlignCenter)
             self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
             self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
             self.setStyleSheet(f"""
-                background-color: {bg_color}; border-radius: 8px; padding: 15px;
-                font-size: 26px; font-weight: bold; font-family: Consolas, monospace;
+                background-color: {bg_color}; padding: 18px;
+                font-size: 26px; font-weight: bold;
                 color: {text_color_watermark};
             """)
         else:
@@ -199,6 +261,9 @@ class OperationStatusLabel(QLabel):
     def __init__(self, text: str = "", parent=None):
         super().__init__(parent)
         self.is_dark = True
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         self.setText(text)
 
     def set_theme(self, is_dark: bool) -> None:
@@ -208,30 +273,65 @@ class OperationStatusLabel(QLabel):
     def setText(self, text: str) -> None:
         super().setText(text)
         self._aplicar_estilo(text)
+        # O texto de espera não acrescenta informação; a barra vazia já
+        # comunica o estado ocioso. As etapas reais continuam visíveis.
+        self.setVisible(text != tr("status_operacao"))
 
     def _aplicar_estilo(self, text: str) -> None:
-        color = "#beb18f" if self.is_dark else "#625d56"
+        cobalt = self.is_dark and tema_cobalto_ativo()
+        color = "#9aa8ba" if cobalt else "#beb18f" if self.is_dark else "#625d56"
         self.setStyleSheet(f"color: {color};")
 
 
 class MainWindow(QMainWindow):
     idioma_changed = Signal(str)
     event_log_changed = Signal(str)
+    theme_changed = Signal(bool)
     LOG_SEPARATOR = "###############################################"
 
     def __init__(self):
         super().__init__()
+        self._sync_action_watched = set()
+        self._sync_action_update_pending = False
         carregar_idioma_salvo()
         self.setWindowTitle("DublaSync")
         self.resize(900, 750)
         self.setMinimumSize(700, 400)
         self.is_dark = True
+        self.theme_name = "escuro"
+        # A sensibilidade escolhida continua disponível nas próximas execuções,
+        # até que o usuário a altere ou restaure as configurações.
+        settings = QSettings("Vicio", "DublaSync")
+        try:
+            saved_variation = float(settings.value(
+                "segmented_min_variation_seconds",
+                DEFAULT_VARIATION_MS / 1000.0,
+            ))
+        except (TypeError, ValueError):
+            saved_variation = DEFAULT_VARIATION_MS / 1000.0
+        saved_unit = str(settings.value("segmented_variation_unit", "ms") or "ms")
+        self._temporal_min_variation_seconds = clamp_variation_seconds(saved_variation)
+        self._temporal_variation_unit = saved_unit if saved_unit in {"ms", "s"} else "ms"
+        self._temporal_min_negative_variation_seconds = clamp_negative_variation_seconds(settings.value(
+            "segmented_min_negative_variation_seconds", DEFAULT_NEGATIVE_VARIATION_MS / 1000.0))
+        saved_negative_unit = str(settings.value("segmented_negative_variation_unit", "ms") or "ms")
+        self._temporal_negative_variation_unit = saved_negative_unit if saved_negative_unit in {"ms", "s"} else "ms"
+
+        self._segmented_min_variation_seconds = segmented_threshold.clamp_variation_seconds(settings.value(
+            "breaks_min_variation_seconds", segmented_threshold.DEFAULT_VARIATION_MS / 1000.0))
+        self._segmented_min_negative_variation_seconds = segmented_threshold.clamp_negative_variation_seconds(settings.value(
+            "breaks_min_negative_variation_seconds", segmented_threshold.DEFAULT_NEGATIVE_VARIATION_MS / 1000.0))
+        saved_unit = str(settings.value("breaks_variation_unit", "ms") or "ms")
+        self._segmented_variation_unit = saved_unit if saved_unit in {"ms", "s"} else "ms"
+        saved_negative_unit = str(settings.value("breaks_negative_variation_unit", "ms") or "ms")
+        self._segmented_negative_variation_unit = saved_negative_unit if saved_negative_unit in {"ms", "s"} else "ms"
 
         # Cursor interativo para todos os botões da aplicação
         self._cursor_filter = HandCursorFilter()
         app_inst = QApplication.instance()
         if app_inst:
             app_inst.installEventFilter(self._cursor_filter)
+            install_activity_scrollbars(app_inst)
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -252,19 +352,24 @@ class MainWindow(QMainWindow):
         self._setup_theme_menu()
 
         self.tabs = QTabWidget()
-        self.tabs.setTabBar(MenuActionTabBar(self.tabs))
-        self.tabs.tabBar().setCursor(Qt.CursorShape.PointingHandCursor)
-        self.tab_sync, self.tab_lipsync, self.tab_log = QWidget(), QWidget(), QWidget()
+        self.tabs.setTabBar(ContentTabBar(self.tabs))
+        self.tabs.tabBar().setDrawBase(False)
+        self.tabs.tabBar().setCursor(Qt.CursorShape.ArrowCursor)
+        # Durante um arraste externo, a barra precisa receber os eventos para
+        # poder trocar de aba antes de o arquivo ser solto no destino final.
+        self.tabs.tabBar().setAcceptDrops(True)
+        self.tab_sync, self.tab_batch, self.tab_extract, self.tab_lipsync, self.tab_log = (
+            QWidget(), BatchSyncTab(self.is_dark), ExtractionTab(self.is_dark), QWidget(), QWidget()
+        )
         self.tab_config, self.tab_about = QWidget(), QWidget()
         self.tabs.addTab(self.tab_sync, tr("tab_sync"))
+        self.tabs.addTab(self.tab_batch, tr("tab_batch"))
+        self.tabs.addTab(self.tab_extract, tr("tab_extract"))
         self.tabs.addTab(self.tab_lipsync, tr("tab_lipsync"))
         self.tabs.addTab(self.tab_log, tr("tab_log"))
         self._config_tab_index = self.tabs.addTab(self.tab_config, tr("btn_config"))
         self.tabs.addTab(self.tab_about, tr("tab_about"))
-        self.tabs.tabBar().set_menu_action_index(self._config_tab_index)
-        self._last_content_tab_index = self.tabs.currentIndex()
-        self._config_menu_aberto = False
-        self.tabs.currentChanged.connect(self._manter_configuracoes_como_menu)
+        self.tabs.currentChanged.connect(self._atualizar_aba_ativa)
         self.tabs.tabBar().installEventFilter(self)
         main_layout.addWidget(self.tabs)
 
@@ -272,19 +377,32 @@ class MainWindow(QMainWindow):
         self._setup_lipsync_tab()
         self._setup_log_tab()
         self._setup_about_tab()
+        settings_layout = QVBoxLayout(self.tab_config)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
+        self.settings_page = SettingsTab(self, self.tab_config)
+        self.settings_page.close_ready.connect(self.close)
+        settings_layout.addWidget(self.settings_page)
+        self.tab_batch.open_output_folder_requested.connect(
+            self._abrir_pasta_saida_lote
+        )
+        install_half_screen_resize(self)
 
     def _setup_theme_menu(self):
         menu = QMenu(self)
         self.menu_tema = menu.addMenu(tr("menu_tema"))
         self.action_claro = QAction(tr("menu_tema_claro"), self, checkable=True)
         self.action_escuro = QAction(tr("menu_tema_escuro"), self, checkable=True)
+        self.action_cobalto = QAction(tr("menu_tema_cobalto"), self, checkable=True)
         self._grupo_tema = QActionGroup(self, exclusive=True)
         self._grupo_tema.addAction(self.action_claro)
         self._grupo_tema.addAction(self.action_escuro)
+        self._grupo_tema.addAction(self.action_cobalto)
         self.action_claro.triggered.connect(self.aplicar_tema_claro)
         self.action_escuro.triggered.connect(self.aplicar_tema_escuro)
+        self.action_cobalto.triggered.connect(self.aplicar_tema_cobalto)
         self.menu_tema.addAction(self.action_claro)
         self.menu_tema.addAction(self.action_escuro)
+        self.menu_tema.addAction(self.action_cobalto)
 
         self.menu_idioma = menu.addMenu(tr("menu_idioma"))
         self._grupo_idioma = QActionGroup(self, exclusive=True)
@@ -296,25 +414,74 @@ class MainWindow(QMainWindow):
             self.menu_idioma.addAction(action)
             self._actions_idioma[codigo] = action
 
-        self.action_analise_segmentada = QAction(
-            tr("menu_analise_segmentada"), self, checkable=True
+        self.menu_pasta_saida = menu.addMenu(tr("menu_output_folder"))
+        # QMenu não mostra os tooltips de suas ações por padrão.
+        self.menu_pasta_saida.setToolTipsVisible(True)
+        self.menu_pasta_saida.aboutToShow.connect(self._atualizar_menu_pasta_saida)
+        self.action_pasta_origem = QAction(
+            tr("output_folder_use_source"), self, checkable=True
         )
-        valor_salvo = QSettings("Vicio", "DublaSync").value(
-            "analise_segmentada_automatica", True
+        self.action_pasta_personalizada = QAction(
+            tr("output_folder_choose_custom"), self, checkable=True
         )
-        habilitada = str(valor_salvo).strip().lower() not in {"false", "0", "no"}
-        self.action_analise_segmentada.setChecked(habilitada)
-        self.action_analise_segmentada.toggled.connect(
-            lambda ativa: QSettings("Vicio", "DublaSync").setValue(
-                "analise_segmentada_automatica", ativa
-            )
+        self._grupo_pasta_saida = QActionGroup(self, exclusive=True)
+        self._grupo_pasta_saida.addAction(self.action_pasta_origem)
+        self._grupo_pasta_saida.addAction(self.action_pasta_personalizada)
+        self.action_pasta_origem.triggered.connect(self._usar_pasta_de_origem)
+        self.action_pasta_personalizada.triggered.connect(
+            self._escolher_pasta_saida
         )
+        self.menu_pasta_saida.addAction(self.action_pasta_origem)
+        self.menu_pasta_saida.addAction(self.action_pasta_personalizada)
+        self.menu_pasta_saida.addSeparator()
+        self.action_abrir_pasta_saida = QAction(
+            tr("output_folder_open"), self
+        )
+        self.action_abrir_pasta_saida.triggered.connect(
+            self._abrir_pasta_saida
+        )
+        self.menu_pasta_saida.addAction(self.action_abrir_pasta_saida)
+        self._atualizar_menu_pasta_saida()
+
+        self.action_player_video = QAction(mpv_text("menu"), self)
+        self.action_player_video.triggered.connect(self._configurar_player_video)
+        menu.addAction(self.action_player_video)
+
         menu.addSeparator()
-        menu.addAction(self.action_analise_segmentada)
+        self.menu_variacao_minima = menu.addMenu(tr("variation_minimum_menu"))
+        self.menu_variacao_minima.setToolTipsVisible(True)
+        self.action_limite_analise_temporal = QAction(self)
+        self.action_limite_analise_temporal.triggered.connect(
+            self._configurar_limite_analise_temporal
+        )
+        self.menu_variacao_minima.addAction(self.action_limite_analise_temporal)
+        self._atualizar_acao_limite_analise_temporal()
+        self.action_limite_analise_segmentada = QAction(self)
+        self.action_limite_analise_segmentada.triggered.connect(self._configurar_limite_analise_segmentada)
+        self.menu_variacao_minima.addAction(self.action_limite_analise_segmentada)
+        self._atualizar_acao_limite_analise_segmentada()
+        self.action_analise_completa = QAction(
+            tr("complete_analysis_option"), self, checkable=True
+        )
+        self.action_analise_completa.setToolTip(tr("complete_analysis_tip"))
+        self.action_analise_completa.setChecked(
+            QSettings("Vicio", "DublaSync").value("complete_analysis", False, type=bool)
+        )
+        self.action_analise_completa.toggled.connect(self._salvar_analise_completa)
+        menu.setToolTipsVisible(True)
+        menu.addAction(self.action_analise_completa)
+        menu.addSeparator()
+        self.action_redefinir_configuracoes = QAction(
+            tr("reset_settings_action"), self
+        )
+        self.action_redefinir_configuracoes.triggered.connect(
+            self._confirmar_redefinicao_configuracoes
+        )
 
         tema_salvo = QSettings("Vicio", "DublaSync").value("tema", "escuro")
-        self.action_escuro.setChecked(tema_salvo != "claro")
+        self.action_escuro.setChecked(tema_salvo == "escuro")
         self.action_claro.setChecked(tema_salvo == "claro")
+        self.action_cobalto.setChecked(tema_salvo == "cobalto")
 
         idioma_atual = get_idioma()
         for c, a in self._actions_idioma.items():
@@ -322,35 +489,401 @@ class MainWindow(QMainWindow):
 
         self.menu_config = menu
         self.btn_config.setMenu(menu)
-        self.menu_config.aboutToHide.connect(self._restaurar_aba_apos_configuracoes)
 
-    def analise_segmentada_automatica_habilitada(self) -> bool:
-        return self.action_analise_segmentada.isChecked()
+    def _configurar_player_video(self):
+        self.tabs.setCurrentWidget(self.tab_config)
+        self.settings_page.player.backend.setFocus()
+
+    def _salvar_analise_completa(self, enabled: bool) -> None:
+        QSettings("Vicio", "DublaSync").setValue("complete_analysis", enabled)
+
+    def analise_completa_habilitada(self) -> bool:
+        return self.action_analise_completa.isChecked()
+
+    @staticmethod
+    def _limpar_configuracoes_selecionadas(
+        settings: QSettings, selected: set[str],
+    ) -> None:
+        """Remove apenas os grupos marcados, preservando os demais e o FFmpeg."""
+        for option in selected:
+            for key in RESET_SETTINGS_GROUPS.get(option, ()):
+                settings.remove(key)
+        settings.sync()
+
+    def _confirmar_redefinicao_configuracoes(self):
+        dialog = ResetSettingsDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._redefinir_configuracoes_selecionadas(dialog.selected_options())
+
+    def _redefinir_configuracoes_selecionadas(self, selected: set[str]) -> None:
+        if not selected:
+            return
+        settings = QSettings("Vicio", "DublaSync")
+        self._limpar_configuracoes_selecionadas(settings, selected)
+
+        # Atualiza somente as opções escolhidas na sessão atual.
+        if "preferences" in selected:
+            self.action_analise_completa.setChecked(False)
+        if "analysis" in selected:
+            self._temporal_min_variation_seconds = DEFAULT_VARIATION_MS / 1000.0
+            self._temporal_variation_unit = "ms"
+            self._temporal_min_negative_variation_seconds = DEFAULT_NEGATIVE_VARIATION_MS / 1000.0
+            self._temporal_negative_variation_unit = "ms"
+            self._atualizar_acao_limite_analise_temporal()
+        if "segmented_analysis" in selected:
+            self._segmented_min_variation_seconds = segmented_threshold.DEFAULT_VARIATION_MS / 1000.0
+            self._segmented_variation_unit = "ms"
+            self._segmented_min_negative_variation_seconds = segmented_threshold.DEFAULT_NEGATIVE_VARIATION_MS / 1000.0
+            self._segmented_negative_variation_unit = "ms"
+            self._atualizar_acao_limite_analise_segmentada()
+        if "theme" in selected:
+            self.aplicar_tema_escuro()
+        if "output_folder" in selected:
+            self._atualizar_menu_pasta_saida()
+        controller = getattr(self, "controller", None)
+        if "mkvtoolnix" in selected and controller is not None:
+            action = getattr(controller, "action_mkvtoolnix", None)
+            if action is not None:
+                was_blocked = action.blockSignals(True)
+                action.setChecked(False)
+                action.blockSignals(was_blocked)
+        if "language" in selected:
+            carregar_idioma_salvo()
+            for codigo, action in self._actions_idioma.items():
+                action.setChecked(codigo == get_idioma())
+            self.retraduzir()
+            self.idioma_changed.emit(get_idioma())
+        if "logs" in selected:
+            try:
+                if controller is not None:
+                    controller.limpar_logs()
+                else:
+                    self.set_event_log_content("")
+                    self.console_text.clear()
+            except OSError as error:
+                message = QMessageBox(self)
+                if controller is not None:
+                    controller._estilizar_msgbox(message, "erro")
+                else:
+                    message.setIcon(QMessageBox.Icon.Critical)
+                message.setWindowTitle(tr("reset_settings_title"))
+                message.setText(tr("reset_settings_logs_error").format(erro=error))
+                message.addButton(tr("btn_fechar"), QMessageBox.ButtonRole.AcceptRole)
+                message.exec()
+        self.settings_page.refresh_after_reset(selected)
+
+    def _atualizar_menu_pasta_saida(self):
+        caminho = configured_output_directory()
+        usa_personalizada = bool(caminho)
+        self.action_pasta_personalizada.setChecked(usa_personalizada)
+        self.action_pasta_origem.setChecked(not usa_personalizada)
+        # O caminho permanece acessível sem ocupar uma linha inteira do menu.
+        self.action_pasta_personalizada.setToolTip(
+            caminho if usa_personalizada else ""
+        )
+        if usa_personalizada:
+            self.action_pasta_origem.setToolTip("")
+        else:
+            controller = getattr(self, "controller", None)
+            dubbed_path = getattr(controller, "dubbed_path", None)
+            guide_path = getattr(controller, "guide_path", None)
+            audio_folder = (
+                str(sync_output_directory(os.path.dirname(os.path.abspath(dubbed_path)), create=False))
+                if dubbed_path else ""
+            )
+            video_folder = (
+                str(sync_output_directory(os.path.dirname(os.path.abspath(guide_path)), create=False))
+                if guide_path else ""
+            )
+            if audio_folder and video_folder and audio_folder != video_folder:
+                tooltip = "\n".join((
+                    tr("output_folder_tooltip_audio").format(path=audio_folder),
+                    tr("output_folder_tooltip_video").format(path=video_folder),
+                ))
+            else:
+                tooltip = audio_folder or video_folder
+            self.action_pasta_origem.setToolTip(tooltip)
+        self.action_abrir_pasta_saida.setEnabled(usa_personalizada)
+        if hasattr(self, "settings_page"):
+            self.settings_page.refresh_output()
+
+    def _usar_pasta_de_origem(self):
+        save_output_directory("")
+        self._atualizar_menu_pasta_saida()
+
+    def _escolher_pasta_saida(self):
+        caminho_atual = configured_output_directory()
+        caminho = QFileDialog.getExistingDirectory(
+            self,
+            tr("output_folder_dialog_title"),
+            self._diretorio_inicial_pasta_saida(caminho_atual),
+        )
+        if not caminho:
+            self._atualizar_menu_pasta_saida()
+            return
+        try:
+            caminho_validado = validate_output_directory(caminho)
+        except OutputDirectoryError as exc:
+            QMessageBox.critical(
+                self, tr("output_folder_error_title"), str(exc)
+            )
+            self._atualizar_menu_pasta_saida()
+            return
+        save_output_directory(str(caminho_validado))
+        self._atualizar_menu_pasta_saida()
+
+    @staticmethod
+    def _diretorio_inicial_pasta_saida(caminho_salvo: str) -> str:
+        """Define onde o seletor de pasta deve começar."""
+        if caminho_salvo and os.path.isdir(caminho_salvo):
+            return caminho_salvo
+        desktop = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DesktopLocation
+        )
+        return desktop if desktop and os.path.isdir(desktop) else os.path.expanduser("~")
+
+    def _abrir_pasta_saida(self):
+        caminho = configured_output_directory()
+        if not caminho:
+            return
+        try:
+            caminho_validado = sync_output_directory_for("")
+        except OutputDirectoryError as exc:
+            QMessageBox.critical(
+                self, tr("output_folder_error_title"), str(exc)
+            )
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(caminho_validado))):
+            QMessageBox.warning(
+                self,
+                tr("output_folder_error_title"),
+                tr("output_folder_open_error").format(path=caminho_validado),
+            )
+
+    def _abrir_pasta_saida_lote(self, output_path: str):
+        caminho = os.path.dirname(os.path.abspath(output_path))
+        try:
+            caminho_validado = validate_output_directory(caminho)
+        except OutputDirectoryError as exc:
+            QMessageBox.critical(
+                self, tr("output_folder_error_title"), str(exc)
+            )
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(caminho_validado))):
+            QMessageBox.warning(
+                self,
+                tr("output_folder_error_title"),
+                tr("output_folder_open_error").format(path=caminho_validado),
+            )
+
+    def limite_variacao_temporal_segundos(self) -> float:
+        return clamp_variation_seconds(
+            self._temporal_min_variation_seconds
+        )
+
+    def _atualizar_acao_limite_analise_temporal(self) -> None:
+        separator = "," if get_idioma() in {"pt", "es"} else "."
+        formatted = format_variation_limits(
+            self._temporal_min_variation_seconds,
+            self._temporal_min_negative_variation_seconds,
+            separator,
+        )
+        self.action_limite_analise_temporal.setText(
+            tr("temporal_limit_menu").format(valor=formatted)
+        )
+
+    def limite_variacao_negativa_temporal_segundos(self) -> float:
+        return clamp_negative_variation_seconds(self._temporal_min_negative_variation_seconds)
+
+    def _configurar_limite_analise_temporal(self) -> None:
+        dialog = TemporalThresholdDialog(
+            self._temporal_min_variation_seconds,
+            self._temporal_variation_unit,
+            self,
+            self.is_dark,
+            current_negative_seconds=self._temporal_min_negative_variation_seconds,
+            current_negative_unit=self._temporal_negative_variation_unit,
+        )
+        if not dialog.exec():
+            return
+        self._salvar_limite_analise_temporal(dialog)
+
+    def _salvar_limite_analise_temporal(self, dialog) -> None:
+        self._temporal_min_variation_seconds = dialog.value_seconds()
+        self._temporal_variation_unit = dialog.selected_unit()
+        self._temporal_min_negative_variation_seconds = dialog.negative_value_seconds()
+        self._temporal_negative_variation_unit = dialog.selected_negative_unit()
+        settings = QSettings("Vicio", "DublaSync")
+        settings.setValue(
+            "segmented_min_variation_seconds",
+            self._temporal_min_variation_seconds,
+        )
+        settings.setValue("segmented_variation_unit", self._temporal_variation_unit)
+        settings.setValue("segmented_min_negative_variation_seconds", self._temporal_min_negative_variation_seconds)
+        settings.setValue("segmented_negative_variation_unit", self._temporal_negative_variation_unit)
+        settings.sync()
+        self._atualizar_acao_limite_analise_temporal()
+
+    def _atualizar_acao_limite_analise_segmentada(self) -> None:
+        separator = "," if get_idioma() in {"pt", "es"} else "."
+        formatted = segmented_threshold.format_variation_limits(
+            self._segmented_min_variation_seconds,
+            self._segmented_min_negative_variation_seconds,
+            separator,
+        )
+        self.action_limite_analise_segmentada.setText(tr("segmented_limit_menu").format(valor=formatted))
+
+    def _configurar_limite_analise_segmentada(self) -> None:
+        dialog = SegmentedThresholdDialog(
+            self._segmented_min_variation_seconds,
+            self._segmented_variation_unit,
+            self,
+            self.is_dark,
+            current_negative_seconds=self._segmented_min_negative_variation_seconds,
+            current_negative_unit=self._segmented_negative_variation_unit,
+        )
+        if not dialog.exec():
+            return
+        self._salvar_limite_analise_segmentada(dialog)
+
+    def _salvar_limite_analise_segmentada(self, dialog) -> None:
+        self._segmented_min_variation_seconds = dialog.value_seconds()
+        self._segmented_variation_unit = dialog.selected_unit()
+        self._segmented_min_negative_variation_seconds = dialog.negative_value_seconds()
+        self._segmented_negative_variation_unit = dialog.selected_negative_unit()
+        settings = QSettings("Vicio", "DublaSync")
+        settings.setValue("breaks_min_variation_seconds", self._segmented_min_variation_seconds)
+        settings.setValue("breaks_variation_unit", self._segmented_variation_unit)
+        settings.setValue("breaks_min_negative_variation_seconds", self._segmented_min_negative_variation_seconds)
+        settings.setValue("breaks_negative_variation_unit", self._segmented_negative_variation_unit)
+        settings.sync()
+        self._atualizar_acao_limite_analise_segmentada()
 
     def eventFilter(self, watched, event):
+        if (watched in self._sync_action_watched and
+                event.type() in (QEvent.Type.Show, QEvent.Type.Hide,
+                                 QEvent.Type.StyleChange)):
+            self._schedule_sync_action_labels()
+        if hasattr(self, "lipsync_text") and watched in (self.lipsync_text, self.lipsync_text.viewport()):
+            if event.type() == QEvent.Type.MouseButtonPress:
+                self.lipsync_text.setFocus()
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and event.key() in (
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Down,
+                Qt.Key.Key_PageUp,
+                Qt.Key.Key_PageDown,
+                Qt.Key.Key_Home,
+                Qt.Key.Key_End,
+            )
+        ):
+            if hasattr(self, "tab_lipsync") and self.tabs.currentWidget() == self.tab_lipsync:
+                if (
+                    watched in (self.tabs.tabBar(), self.tab_lipsync)
+                    or (hasattr(self, "lipsync_text") and (
+                        watched in (self.lipsync_text, self.lipsync_text.viewport())
+                        or self.lipsync_text.isAncestorOf(watched)
+                    ))
+                ):
+                    if self._rolar_lipsync_teclado(event.key()):
+                        return True
         if watched is self.tabs.tabBar():
-            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            if event.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+                has_local_file = any(
+                    url.isLocalFile() for url in event.mimeData().urls()
+                )
                 tab_index = watched.tabAt(event.position().toPoint())
-                if tab_index == self._config_tab_index:
-                    if event.type() == QEvent.Type.MouseButtonPress:
-                        self._config_menu_aberto = True
-                        self.tabs.tabBar().set_menu_action_active(True)
-                        menu_pos = watched.mapToGlobal(watched.tabRect(tab_index).bottomLeft())
-                        self.menu_config.popup(menu_pos)
+                if (
+                    has_local_file
+                    and tab_index >= 0
+                ):
+                    # A aba é aberta ainda durante o arraste. Ao levar o
+                    # cursor para o conteúdo dela, seus próprios alvos de
+                    # soltura (cards ou tabela de extração) recebem o arquivo.
+                    self.tabs.setCurrentIndex(tab_index)
+                    event.acceptProposedAction()
                     return True
         return super().eventFilter(watched, event)
 
-    def _restaurar_aba_apos_configuracoes(self):
-        if not self._config_menu_aberto:
-            return
-        self._config_menu_aberto = False
-        self.tabs.tabBar().set_menu_action_active(False)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "sync_action_layout"):
+            self._schedule_sync_action_labels()
 
-    def _manter_configuracoes_como_menu(self, tab_index: int):
-        if tab_index == self._config_tab_index:
-            self.tabs.setCurrentIndex(self._last_content_tab_index)
-        else:
-            self._last_content_tab_index = tab_index
+    def watch_sync_action_button(self, button: QPushButton):
+        button.installEventFilter(self)
+        self._sync_action_watched.add(button)
+        self._schedule_sync_action_labels()
+
+    def _schedule_sync_action_labels(self):
+        if self._sync_action_update_pending:
+            return
+        self._sync_action_update_pending = True
+        QTimer.singleShot(0, self, self._update_sync_action_labels)
+
+    def _update_sync_action_labels(self):
+        self._sync_action_update_pending = False
+        if not hasattr(self, "sync_action_layout"):
+            return
+        labels = [
+            (self.btn_analyze, tr("btn_analisar"), tr("btn_analisar_curto"), tr("btn_analisar_minimo")),
+            (self.btn_cancel, tr("btn_cancelar"), tr("btn_cancelar"), tr("btn_cancelar")),
+        ]
+        ctrl = getattr(self, "controller", None)
+        if ctrl is not None:
+            for attr, full, short, minimum in (
+                ("btn_mux", tr("btn_sincronizar_video"), tr("btn_sincronizar_video_curto"), tr("btn_sincronizar_video_minimo")),
+                ("btn_sync_audio", ctrl._sync_audio_button_text(), tr("btn_sincronizar_audio_curto"), tr("btn_sincronizar_audio_minimo")),
+                ("btn_temporal", tr("btn_analise_temporal"), tr("btn_analise_temporal_curto"), tr("btn_analise_temporal_minimo")),
+                ("btn_segmented", tr_trechos("segmentada_btn"), tr_trechos("segmentada_btn_curto"), tr_trechos("segmentada_btn_minimo")),
+            ):
+                if hasattr(ctrl, attr):
+                    labels.append((getattr(ctrl, attr), full, short, minimum))
+        for button, *_ in labels:
+            if "_sync_action_padding" not in button.styleSheet():
+                button.setStyleSheet(
+                    button.styleSheet() + "\n/* _sync_action_padding */\n"
+                    "QPushButton { padding-left: 0px; padding-right: 0px; }")
+        visible = [item for item in labels if not item[0].isHidden()]
+        level = 0
+        if visible:
+            width = self.sync_action_layout.geometry().width()
+            if width <= 0:
+                width = max(0, self.tab_sync.width() - 40)
+            spacing = max(0, self.sync_action_layout.spacing())
+            for index, margin in ((0, 40), (1, 20)):
+                required = sum(
+                    button.fontMetrics().horizontalAdvance(item[index]) + margin
+                    for button, *item in visible)
+                required += spacing * (len(visible) - 1)
+                if width < required:
+                    level = index + 1
+                else:
+                    break
+        for button, full, short, minimum in labels:
+            target = (full, short, minimum)[level]
+            if button.text() != target:
+                button.setText(target)
+
+    def _atualizar_aba_ativa(self, tab_index: int):
+        if hasattr(self, "tab_lipsync") and self.tabs.widget(tab_index) == self.tab_lipsync:
+            if hasattr(self, "lipsync_text"):
+                self.lipsync_text.setFocus()
+        elif tab_index == self._config_tab_index and hasattr(self, "settings_page"):
+            self.settings_page.scroll.setFocus()
+        elif hasattr(self, "about_text") and self.tabs.widget(tab_index) == self.tab_about:
+            self.about_text.setFocus()
+            self.about_text.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+
+    def closeEvent(self, event):
+        # O download embutido recebe o mesmo cancelamento do diálogo original.
+        if hasattr(self, "settings_page") and not self.settings_page.prepare_close():
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def aplicar_idioma(self, codigo: str):
         set_idioma(codigo)
@@ -362,20 +895,43 @@ class MainWindow(QMainWindow):
     def retraduzir(self):
         self.btn_config.setText(tr("btn_config"))
         self.version_label.setText(tr("version_lbl"))
-        for i, key in enumerate(["tab_sync", "tab_lipsync", "tab_log"]):
+        for i, key in enumerate(["tab_sync", "tab_batch", "tab_extract", "tab_lipsync", "tab_log"]):
             self.tabs.setTabText(i, tr(key))
         self.tabs.setTabText(self._config_tab_index, tr("btn_config"))
         self.tabs.setTabText(self.tabs.indexOf(self.tab_about), tr("tab_about"))
         self.menu_tema.setTitle(tr("menu_tema"))
         self.menu_idioma.setTitle(tr("menu_idioma"))
-        self.action_analise_segmentada.setText(tr("menu_analise_segmentada"))
+        self.menu_pasta_saida.setTitle(tr("menu_output_folder"))
+        self.action_player_video.setText(mpv_text("menu"))
+        self.action_pasta_origem.setText(tr("output_folder_use_source"))
+        self.action_pasta_personalizada.setText(tr("output_folder_choose_custom"))
+        self.action_abrir_pasta_saida.setText(tr("output_folder_open"))
+        self._atualizar_menu_pasta_saida()
+        self._atualizar_acao_limite_analise_temporal()
+        self.menu_variacao_minima.setTitle(tr("variation_minimum_menu"))
+        self._atualizar_acao_limite_analise_segmentada()
+        self.action_analise_completa.setText(tr("complete_analysis_option"))
+        self.action_analise_completa.setToolTip(tr("complete_analysis_tip"))
+        self.action_redefinir_configuracoes.setText(
+            tr("reset_settings_action")
+        )
         self.action_claro.setText(tr("menu_tema_claro"))
         self.action_escuro.setText(tr("menu_tema_escuro"))
+        self.action_cobalto.setText(tr("menu_tema_cobalto"))
         self.btn_analyze.setText(tr("btn_analisar"))
         self.btn_analyze.setToolTip(tr("tooltip_analisar"))
-        self.btn_convert.setText(tr("btn_corrigir"))
-        self.btn_convert.setToolTip(tr("tooltip_corrigir"))
         self.btn_cancel.setText(tr("btn_cancelar"))
+        self._schedule_sync_action_labels()
+        if hasattr(self, "btn_open_synclog"):
+            self.btn_open_synclog.setText(tr("btn_abrir_historico_salvo"))
+            self.btn_open_synclog.setToolTip(tr("tooltip_abrir_historico_salvo"))
+        if hasattr(self, "btn_open_synclog_folder"):
+            self.btn_open_synclog_folder.setText(tr("btn_abrir_pasta_synclog"))
+            self.btn_open_synclog_folder.setToolTip(
+                tr("tooltip_abrir_pasta_synclog")
+            )
+        self.tab_batch.retranslate()
+        self.tab_extract.retranslate()
         self.card_guide.set_texts(tr("card_guia"), tr("card_hint"))
         self.card_dubbed.set_texts(tr("card_dublado"), tr("card_hint"))
         aguardando = ("Aguardando arquivos...", "Waiting for files...", "Esperando archivos...")
@@ -388,10 +944,21 @@ class MainWindow(QMainWindow):
         is_dark = getattr(self.result_label, 'is_dark', True)
         self.atualizar_estilos_css(is_dark)
 
-    def _aplicar_paleta(self, is_dark: bool):
+    def _aplicar_paleta(self, theme_name: str):
         app = QApplication.instance()
         palette = QPalette()
-        if is_dark:
+        is_dark = theme_name != "claro"
+        if theme_name == "cobalto":
+            palette.setColor(QPalette.Window, QColor("#080c12"))
+            palette.setColor(QPalette.WindowText, QColor("#9aa8ba"))
+            palette.setColor(QPalette.Base, QColor("#101826"))
+            palette.setColor(QPalette.AlternateBase, QColor("#182233"))
+            palette.setColor(QPalette.ToolTipBase, QColor("#101826"))
+            palette.setColor(QPalette.ToolTipText, QColor("#9aa8ba"))
+            palette.setColor(QPalette.Text, QColor("#9aa8ba"))
+            palette.setColor(QPalette.Button, QColor("#182233"))
+            palette.setColor(QPalette.ButtonText, QColor("#9aa8ba"))
+        elif is_dark:
             palette.setColor(QPalette.Window, QColor(30, 30, 30))
             palette.setColor(QPalette.WindowText, QColor("#e7d9b8"))
             palette.setColor(QPalette.Base, QColor(37, 37, 38))
@@ -412,26 +979,43 @@ class MainWindow(QMainWindow):
             palette.setColor(QPalette.Button, QColor("#f1e9db"))
             palette.setColor(QPalette.ButtonText, QColor("#443b32"))
         palette.setColor(QPalette.BrightText, Qt.red)
-        palette.setColor(QPalette.Link, QColor("#c9a968") if is_dark else QColor(0, 122, 204))
-        palette.setColor(QPalette.Highlight, QColor("#c9a968") if is_dark else QColor(0, 122, 204))
-        palette.setColor(QPalette.HighlightedText, QColor("#1e1e1e") if is_dark else Qt.white)
+        accent = QColor("#22c55e") if theme_name == "cobalto" else QColor("#c9a968") if is_dark else QColor(0, 122, 204)
+        palette.setColor(QPalette.Link, accent)
+        palette.setColor(QPalette.Highlight, accent)
+        palette.setColor(
+            QPalette.HighlightedText,
+            QColor("#080c12")
+            if theme_name == "cobalto"
+            else Qt.white
+            if not is_dark
+            else QColor("#1e1e1e"),
+        )
         app.setPalette(palette)
-        QSettings("Vicio", "DublaSync").setValue("tema", "escuro" if is_dark else "claro")
+        QSettings("Vicio", "DublaSync").setValue("tema", theme_name)
 
     def aplicar_tema_escuro(self):
         self.is_dark = True
+        self.theme_name = "escuro"
         self.action_escuro.setChecked(True)
-        self._aplicar_paleta(is_dark=True)
+        self._aplicar_paleta("escuro")
         self.atualizar_estilos_css(is_dark=True)
 
     def aplicar_tema_claro(self):
         self.is_dark = False
+        self.theme_name = "claro"
         self.action_claro.setChecked(True)
-        self._aplicar_paleta(is_dark=False)
+        self._aplicar_paleta("claro")
         self.atualizar_estilos_css(is_dark=False)
 
+    def aplicar_tema_cobalto(self):
+        self.is_dark = True
+        self.theme_name = "cobalto"
+        self.action_cobalto.setChecked(True)
+        self._aplicar_paleta("cobalto")
+        self.atualizar_estilos_css(is_dark=True)
+
     def _gerar_html_lipsync(self, text_color: str, table_header: str, table_border: str, accent_color: str) -> str:
-        td_style = f"border: 1px solid {table_border};"
+        td_style = f"border: 1px solid {table_border}; color: {text_color};"
         return (
             f"<div style='font-family: Segoe UI, Arial, sans-serif; font-size: 14px; color: {text_color}; padding: 15px;'>"
             f"<p style='margin-top: 0;'>{tr('lipsync_intro')}</p>"
@@ -441,13 +1025,13 @@ class MainWindow(QMainWindow):
             f"<table width='650' cellspacing='0' cellpadding='8' style='margin: 15px 0 25px 0; border-collapse: collapse;'>"
             f"<tr style='background-color: {table_header}; text-align: left; font-weight: bold;'>"
             f"<td width='180' style='{td_style}'>{tr('col_diferenca')}</td><td style='{td_style}'>{tr('col_percepcao')}</td></tr>"
-            f"{''.join(f'<tr><td style=\"{td_style}\">{d}</td><td style=\"{td_style}\">{tr(p)}</td></tr>' for d, p in [('🟢 0–20 ms','perc_1'),('🟢 20–45 ms','perc_2'),('🟡 45–90 ms','perc_3'),('🟠 90–125 ms','perc_4'),('🔴 125–185 ms','perc_5'),('🔴 Acima de 185 ms','perc_6')])}"
+            f"{''.join(f'<tr><td style=\"{td_style}\">{d}</td><td style=\"{td_style}\">{tr(p)}</td></tr>' for d, p in [('🟢 0-20 ms','perc_1'),('🟢 20-45 ms','perc_2'),('🟡 45-90 ms','perc_3'),('🟠 90-125 ms','perc_4'),('🔴 125-185 ms','perc_5'),('🔴 Acima de 185 ms','perc_6')])}"
             f"</table>"
             f"<h3 style='color: {accent_color};'>{tr('lipsync_h2')}</h3><p>{tr('lipsync_p3')}</p>"
             f"<table width='650' cellspacing='0' cellpadding='8' style='margin-top: 15px; border-collapse: collapse;'>"
             f"<tr style='background-color: {table_header}; text-align: left; font-weight: bold;'>"
             f"<td width='180' style='{td_style}'>{tr('col_diferenca')}</td><td style='{td_style}'>{tr('col_qualidade')}</td></tr>"
-            f"{''.join(f'<tr><td style=\"{td_style}\">{d}</td><td style=\"{td_style}\">{tr(q)}</td></tr>' for d, q in [('🟢 0–20 ms','qual_1'),('🟢 20–40 ms','qual_2'),('🟡 40–60 ms','qual_3'),('🟠 60–100 ms','qual_4'),('🔴 Acima de 100 ms','qual_5')])}"
+            f"{''.join(f'<tr><td style=\"{td_style}\">{d}</td><td style=\"{td_style}\">{tr(q)}</td></tr>' for d, q in [('🟢 0-20 ms','qual_1'),('🟢 20-40 ms','qual_2'),('🟡 40-60 ms','qual_3'),('🟠 60-100 ms','qual_4'),('🔴 Acima de 100 ms','qual_5')])}"
             f"</table></div>"
         )
 
@@ -465,16 +1049,17 @@ class MainWindow(QMainWindow):
             f"<tr><td colspan='2' align='center'><img src='{qr_img}' width='170'></td></tr>"
             f"<tr><td colspan='2' align='center'><a href='copiar_pix' style='color: {accent_text_color}; background-color: {accent_color}; text-decoration: none; font-weight: bold;'>{tr('sobre_btn_pix')}</a></td></tr>"
             f"<tr><td colspan='2' align='center'><p>{tr('sobre_obrigado')}</p></td></tr></table><br>"
-            f"<p>{tr('sobre_dev')}<br>{tr('sobre_canal')} <a href='https://www.youtube.com/@TutoriaisOnline/videos' style='color: {accent_color}; text-decoration: none; font-weight: bold;'>@TutoriaisOnline</a></p></div>"
+            f"<p style='font-size: 12px; margin-top: 5px;'>{tr('sobre_dev')}<br>{tr('sobre_criado')}<br>{tr('sobre_canal')} <a href='https://www.youtube.com/@TutoriaisOnline/videos' style='color: {accent_color}; text-decoration: none; font-weight: bold;'>@TutoriaisOnline</a></p></div>"
         )
 
     # ====================== CONSOLE (TERMINAL) ======================
     def _aplicar_estilo_console(self):
         # Estilo SIMPLES (sem regras de QScrollBar) para evitar "Could not parse stylesheet".
-        # A barra de rolagem do console é estilizada pelo stylesheet global da aplicação.
+        # A barra de rolagem do console usa o estilo compartilhado da janela.
         is_dark = getattr(self, "console_is_dark", True)
-        bg = "#222223" if is_dark else "#fffdf8"
-        tc = "#e7d9b8" if is_dark else "#443b32"
+        cobalt = is_dark and tema_cobalto_ativo()
+        bg = "#101826" if cobalt else "#222223" if is_dark else "#fffdf8"
+        tc = "#9aa8ba" if cobalt else "#e7d9b8" if is_dark else "#443b32"
         self.console_text.setStyleSheet(
             f"background-color: {bg}; color: {tc}; border-radius: 8px; padding: 10px; "
             f"font-family: Consolas, monospace; font-size: 13px;"
@@ -493,12 +1078,13 @@ class MainWindow(QMainWindow):
 
     def console_line(self, kind: str, text: str):
         is_dark = getattr(self, "console_is_dark", True)
-        base = "#e7d9b8" if is_dark else "#443b32"
-        ts_cor = "#9f947d" if is_dark else "#8a7a68"
+        cobalt = is_dark and tema_cobalto_ativo()
+        base = "#9aa8ba" if cobalt else "#e7d9b8" if is_dark else "#443b32"
+        ts_cor = "#64748b" if cobalt else "#9f947d" if is_dark else "#8a7a68"
         cores = {
-            "step": "#c9a968" if is_dark else "#007acc",
+            "step": "#22c55e" if cobalt else "#c9a968" if is_dark else "#007acc",
             "progress": base,
-            "ok": "#2ecc71" if is_dark else "#27ae60",
+            "ok": "#22c55e" if cobalt else "#2ecc71" if is_dark else "#27ae60",
             "warn": "#f1c40f" if is_dark else "#b8860b",
             "error": "#e74c3c" if is_dark else "#c0392b",
         }
@@ -512,30 +1098,134 @@ class MainWindow(QMainWindow):
 
     def atualizar_estilos_css(self, is_dark: bool):
         self.is_dark = is_dark
-        bg_color = "#1e1e1e" if is_dark else "#f7f3ea"
-        text_color = "#e7d9b8" if is_dark else "#443b32"
-        btn_border = "#665a43" if is_dark else "#e5d9c7"
-        table_header = "#333333" if is_dark else "#f1e9db"
-        table_border = "#665a43" if is_dark else "#e5d9c7"
-        accent_color = "#c9a968" if is_dark else "#007acc"
-        accent_text_color = "#1e1e1e" if is_dark else "#ffffff"
+        cobalt = is_dark and tema_cobalto_ativo()
+        bg_color = "#080c12" if cobalt else "#1e1e1e" if is_dark else "#f7f3ea"
+        text_color = "#9aa8ba" if cobalt else "#e7d9b8" if is_dark else "#443b32"
+        btn_border = "#202a3b" if cobalt else "#665a43" if is_dark else "#e5d9c7"
+        table_header = "#182233" if cobalt else "#333333" if is_dark else "#f1e9db"
+        table_border = "#202a3b" if cobalt else "#665a43" if is_dark else "#e5d9c7"
+        accent_color = "#22c55e" if cobalt else "#c9a968" if is_dark else "#007acc"
+        accent_text_color = "#080c12" if cobalt else "#1e1e1e" if is_dark else "#ffffff"
 
         self.title_label.setStyleSheet(
             f"font-size: 24px; font-weight: bold; color: {accent_color};"
         )
         self.version_label.setStyleSheet(
-            f"color: {'#beb18f' if is_dark else '#666'}; font-size: 12px;"
+            f"color: {'#9aa8ba' if cobalt else '#beb18f' if is_dark else '#666'}; font-size: 12px;"
         )
 
-        menu_bg = "#2d2d30" if is_dark else "#f7f3e8"
-        img_check = _criar_icone_check("#e7d9b8" if is_dark else "#ffffff", f"ds_check_v2_{'escuro' if is_dark else 'claro'}.png", cor_borda=None if is_dark else "#007acc")
+        menu_bg = "#101826" if cobalt else "#2d2d30" if is_dark else "#f7f3e8"
+        theme_suffix = "cobalto" if cobalt else "escuro" if is_dark else "claro"
+        checkbox_palette = obter_paleta_checkbox(is_dark)
+        check_color = checkbox_palette["check"]
+        img_menu_check = _criar_icone_check(
+            check_color,
+            f"ds_check_menu_v3_{theme_suffix}.svg",
+            cor_borda=checkbox_palette["menu_outline"],
+        )
+        radio_unchecked_color = (
+            "#8190a4" if cobalt else "#9a9a9a" if is_dark else "#8a8177"
+        )
+        radio_disabled_color = (
+            "#526071" if cobalt else "#626262" if is_dark else "#b3a79a"
+        )
+        radio_unchecked = _criar_icone_radio(
+            radio_unchecked_color, f"ds_radio_unchecked_v1_{theme_suffix}.svg")
+        radio_checked = _criar_icone_radio(
+            accent_color, f"ds_radio_checked_v1_{theme_suffix}.svg", accent_color)
+        radio_hover = _criar_icone_radio(
+            accent_color, f"ds_radio_hover_v1_{theme_suffix}.svg")
+        extract_unchecked_highlight = _criar_icone_radio(
+            accent_text_color, f"ds_extract_radio_unchecked_highlight_v1_{theme_suffix}.svg")
+        extract_checked_highlight = _criar_icone_radio(
+            accent_text_color, f"ds_extract_radio_checked_highlight_v1_{theme_suffix}.svg",
+            accent_text_color)
+        radio_disabled = _criar_icone_radio(
+            radio_disabled_color, f"ds_radio_disabled_v1_{theme_suffix}.svg")
+        radio_disabled_checked = _criar_icone_radio(
+            radio_disabled_color, f"ds_radio_disabled_checked_v1_{theme_suffix}.svg",
+            radio_disabled_color)
+        radio_css = f"""
+            QRadioButton {{ spacing: 10px; }}
+            QRadioButton::indicator {{
+                width: 20px;
+                height: 20px;
+                border: none;
+                background: transparent;
+                image: url("{radio_unchecked}");
+            }}
+            QRadioButton::indicator:unchecked:hover {{ image: url("{radio_hover}"); }}
+            QRadioButton::indicator:checked {{ image: url("{radio_checked}"); }}
+            QRadioButton::indicator:disabled {{ image: url("{radio_disabled}"); }}
+            QRadioButton::indicator:checked:disabled {{ image: url("{radio_disabled_checked}"); }}
+        """
+        checkbox_css = f"""
+            QCheckBox {{ spacing: 10px; }}
+            QCheckBox::indicator,
+            QTableView::indicator,
+            QListView::indicator,
+            QTreeView::indicator {{
+                width: 20px;
+                height: 20px;
+                background: transparent;
+                border: none;
+                image: url("{radio_unchecked}");
+            }}
+            QCheckBox::indicator:unchecked:hover,
+            QTableView::indicator:unchecked:hover,
+            QListView::indicator:unchecked:hover,
+            QTreeView::indicator:unchecked:hover {{ image: url("{radio_hover}"); }}
+            QCheckBox::indicator:checked,
+            QTableView::indicator:checked,
+            QListView::indicator:checked,
+            QTreeView::indicator:checked {{
+                image: url("{radio_checked}");
+            }}
+            QCheckBox::indicator:indeterminate,
+            QTableView::indicator:indeterminate,
+            QListView::indicator:indeterminate,
+            QTreeView::indicator:indeterminate {{
+                image: url("{radio_hover}");
+            }}
+            QCheckBox::indicator:disabled,
+            QTableView::indicator:disabled,
+            QListView::indicator:disabled,
+            QTreeView::indicator:disabled {{
+                image: url("{radio_disabled}");
+            }}
+            QCheckBox::indicator:checked:disabled,
+            QTableView::indicator:checked:disabled,
+            QListView::indicator:checked:disabled,
+            QTreeView::indicator:checked:disabled {{ image: url("{radio_disabled_checked}"); }}
+            QTreeWidget#extractContentsTree::indicator,
+            QListWidget#batchRemovalFiles::indicator {{
+                width: 14px;
+                height: 14px;
+            }}
+            QTreeWidget#extractContentsTree::indicator:unchecked:selected {{
+                image: url("{extract_unchecked_highlight}");
+            }}
+            QTreeWidget#extractContentsTree::indicator:checked:selected {{
+                image: url("{extract_checked_highlight}");
+            }}
+        """
         css_menu = f"""
             QMenu {{ background-color: {menu_bg}; color: {text_color}; border: 1px solid {btn_border}; padding: 4px; }}
             QMenu::item {{ padding: 6px 28px 6px 8px; border-radius: 4px; color: {text_color}; }}
             QMenu::item:selected {{ background-color: {accent_color}; color: {accent_text_color}; }}
             QMenu::separator {{ height: 1px; background: {btn_border}; margin: 4px 8px; }}
-            QMenu::indicator {{ width: 14px; height: 14px; margin-left: 4px; }}
-            QMenu::indicator:checked {{ image: url("{img_check}"); }}
+            QMenu::indicator {{
+                width: 14px;
+                height: 14px;
+                margin-left: 4px;
+                background-color: transparent;
+                border: 1px solid transparent;
+            }}
+            QMenu::indicator:checked {{
+                background-color: transparent;
+                border: 1px solid transparent;
+                image: url("{img_menu_check}");
+            }}
         """
         self.menu_config.setStyleSheet(css_menu)
         for submenu in self.menu_config.findChildren(QMenu):
@@ -544,43 +1234,53 @@ class MainWindow(QMainWindow):
         # Estilos SIMPLES dos widgets de texto (sem regras de QScrollBar aqui)
         self.log_text.setStyleSheet(f"font-family: Consolas; font-size: 13px; background-color: {bg_color}; color: {text_color};")
         if hasattr(self, "btn_open_synclog"):
-            disabled_text = "#666666" if is_dark else "#a39483"
-            self.btn_open_synclog.setStyleSheet(f"""
-                QPushButton {{ color: {text_color}; }}
-                QPushButton:hover {{ color: {text_color}; }}
-                QPushButton:pressed {{ color: {text_color}; }}
-                QPushButton:disabled {{ color: {disabled_text}; }}
-            """)
+            synclog_button_style = obter_estilo_btn_utilitario(is_dark)
+            self.btn_open_synclog.setStyleSheet(synclog_button_style)
+            if hasattr(self, "btn_open_synclog_folder"):
+                self.btn_open_synclog_folder.setStyleSheet(synclog_button_style)
+            controller = getattr(self, "controller", None)
+            for button_name in ("btn_cmd", "btn_output_folder"):
+                button = getattr(controller, button_name, None)
+                if button is not None:
+                    button.setStyleSheet(synclog_button_style)
         if hasattr(self, "synclog_status_label"):
-            footer_color = "#beb18f" if is_dark else "#786b5c"
+            footer_color = "#9aa8ba" if cobalt else "#beb18f" if is_dark else "#786b5c"
             self.synclog_status_label.setStyleSheet(
                 f"font-size: 11px; color: {footer_color}; padding: 2px 0;"
             )
 
         if hasattr(self, 'result_label') and hasattr(self.result_label, 'set_theme'):
             self.result_label.set_theme(is_dark)
+        panel = getattr(getattr(self, "controller", None), "_segmented_panel", None)
+        if panel is not None:
+            panel.set_theme(is_dark)
 
         if hasattr(self, 'card_guide') and hasattr(self.card_guide, 'set_theme'):
             self.card_guide.set_theme(is_dark)
             self.card_dubbed.set_theme(is_dark)
 
-        self.lipsync_text.setStyleSheet(f"background-color: {bg_color};")
-        self.lipsync_text.setHtml(self._gerar_html_lipsync(text_color, table_header, table_border, accent_color))
-        self.about_text.setStyleSheet(f"background-color: {bg_color};")
-        self.about_text.setHtml(self._gerar_html_sobre(text_color, accent_color, accent_text_color))
+        lipsync_text_color = "#9aa8ba" if cobalt else text_color
+        self.lipsync_text.setStyleSheet(f"background-color: {bg_color}; color: {lipsync_text_color};")
+        self.lipsync_text.setHtml(self._gerar_html_lipsync(
+            lipsync_text_color, table_header, table_border, accent_color))
+        about_text_color = "#9aa8ba" if cobalt else text_color
+        self.about_text.setStyleSheet(f"background-color: {bg_color}; color: {about_text_color};")
+        self.about_text.setHtml(self._gerar_html_sobre(about_text_color, accent_color, accent_text_color))
 
-        sufixo = "escuro" if is_dark else "claro"
-        cor_seta = "#beb18f" if is_dark else "#786b5c"
+        sufixo = "cobalto" if cobalt else "escuro" if is_dark else "claro"
+        cor_seta = "#9aa8ba" if cobalt else "#beb18f" if is_dark else "#786b5c"
         setas = {d: _criar_seta_scrollbar(d, cor_seta, f"ds_seta_{d}_{sufixo}.png") for d in ["up", "down", "left", "right"]}
-        sb_track = "#252526" if is_dark else "#f7f3ea"
-        sb_handle = "#5a5a5a" if is_dark else "#cdbda9"
-        sb_hover = "#787878" if is_dark else "#b9a486"
-        sb_button = "#2d2d30" if is_dark else "#f1e9db"
+        setas_campos = {d: _criar_seta_campo(d, text_color, f"ds_chevron_{d}_{sufixo}.png")
+                        for d in ("up", "down")}
+        sb_track = "#080c12" if cobalt else "#252526" if is_dark else "#f7f3ea"
+        sb_handle = "#334155" if cobalt else "#5a5a5a" if is_dark else "#cdbda9"
+        sb_hover = "#22c55e" if cobalt else "#787878" if is_dark else "#b9a486"
+        sb_button = "#101826" if cobalt else "#2d2d30" if is_dark else "#f1e9db"
 
-        # ── ESTILO DA BARRA DE ROLAGEM (SOMENTE GLOBAL) ──
+        # ESTILO COMPARTILHADO DA BARRA DE ROLAGEM
         # As setas têm posição FIXA (subcontrol-position + subcontrol-origin: margin),
-        # então a alça central nunca as sobrepõe. Aplicado apenas no stylesheet da
-        # aplicação, que vale para todos os scrollbars (inclusive os dos widgets de texto).
+        # então a alça central nunca as sobrepõe. O estilo da janela também vale
+        # para barras de rolagem dos diálogos e widgets de texto filhos.
         scroll_css = f"""
             QScrollBar:vertical {{ background: {sb_track}; border: 1px solid {btn_border}; width: 14px; margin: 14px 0; }}
             QScrollBar::handle:vertical {{ background: {sb_handle}; min-height: 25px; }}
@@ -598,13 +1298,63 @@ class MainWindow(QMainWindow):
             QScrollBar::right-arrow:horizontal {{ image: url("{setas['right']}"); }}
         """
 
+        spin_types = ("QSpinBox", "QDoubleSpinBox", "QDateTimeEdit")
+        spin_up_button = ", ".join(f"{name}::up-button" for name in spin_types)
+        spin_down_button = ", ".join(f"{name}::down-button" for name in spin_types)
+        spin_up_arrow = ", ".join(f"{name}::up-arrow" for name in spin_types)
+        spin_down_arrow = ", ".join(f"{name}::down-arrow" for name in spin_types)
+        spin_css = f"""
+            QSpinBox, QDoubleSpinBox, QDateTimeEdit, QComboBox {{
+                background: {bg_color};
+                color: {text_color};
+                border: 1px solid {btn_border};
+                border-radius: 4px;
+                padding: 5px;
+                min-height: 20px;
+            }}
+            QSpinBox:focus, QDoubleSpinBox:focus, QDateTimeEdit:focus, QComboBox:focus {{
+                border-color: {accent_color};
+            }}
+            {spin_up_button} {{
+                background: {bg_color};
+                border-left: 1px solid {btn_border};
+                border-bottom: 1px solid {btn_border};
+                border-top-right-radius: 4px;
+                width: 24px;
+            }}
+            {spin_down_button} {{
+                background: {bg_color};
+                border-left: 1px solid {btn_border};
+                border-top: 1px solid {btn_border};
+                border-bottom-right-radius: 4px;
+                width: 24px;
+            }}
+            {spin_up_arrow} {{ image: url("{setas_campos['up']}"); width: 10px; height: 10px; }}
+            {spin_down_arrow} {{ image: url("{setas_campos['down']}"); width: 10px; height: 10px; }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 24px;
+                background: {bg_color};
+                border: none;
+                border-left: 1px solid {btn_border};
+                border-top-right-radius: 4px;
+                border-bottom-right-radius: 4px;
+            }}
+            QComboBox::down-arrow {{
+                image: url("{setas_campos['down']}");
+                width: 10px;
+                height: 10px;
+            }}
+        """
+
         if hasattr(self, "console_text"):
             self.console_is_dark = is_dark
             self._aplicar_estilo_console()
 
         btn_global_css = obter_estilo_botoes_global(is_dark)
         tabs_css = obter_estilo_abas(is_dark)
-        tooltip_css = "" if is_dark else f"""
+        tooltip_css = f"""
             QToolTip {{
                 background-color: {menu_bg};
                 color: {text_color};
@@ -612,29 +1362,67 @@ class MainWindow(QMainWindow):
                 padding: 1px 2px;
             }}
         """
+        dialog_css = """
+            QDialog, QMessageBox {
+                background-color: #101826;
+                color: #9aa8ba;
+            }
+            QMessageBox QLabel, QMessageBox QCheckBox {
+                color: #9aa8ba;
+                background: transparent;
+            }
+        """ if cobalt else ""
 
         app_inst = QApplication.instance()
         if app_inst:
-            app_inst.setStyleSheet(scroll_css + css_menu + btn_global_css + tabs_css + tooltip_css)
+            set_global_tooltip_style(app_inst, tooltip_css)
+        self.setStyleSheet(
+            scroll_css + spin_css + css_menu + checkbox_css + radio_css
+            + btn_global_css + tabs_css + tooltip_css + dialog_css
+        )
+
+        progress_palette = self.progress_bar.palette()
+        progress_palette.setColor(
+            QPalette.ColorRole.Text,
+            QColor("#9aa8ba" if cobalt else "#e7d9b8" if is_dark else "#007acc"),
+        )
+        progress_palette.setColor(
+            QPalette.ColorRole.HighlightedText,
+            QColor("#080c12" if cobalt else "#1e1e1e" if is_dark else "#ffffff"),
+        )
+        self.progress_bar.setPalette(progress_palette)
 
         self.progress_lbl.set_theme(is_dark)
 
-        # Atualiza botões de ação se já estiverem instanciados
+        # Atualiza todos os botões, inclusive os ocultos. Eles podem reaparecer
+        # depois da análise e precisam conservar o tema escolhido nesse intervalo.
+        self._atualizar_estilos_botoes_acao(is_dark)
+        if hasattr(self, "tab_batch"):
+            self.tab_batch.set_theme(is_dark)
+        if hasattr(self, "tab_extract"):
+            self.tab_extract.set_theme(is_dark)
+        self.theme_changed.emit(is_dark)
+
+    def _atualizar_estilos_botoes_acao(self, is_dark: bool) -> None:
+        """Reaplica o tema aos botões visíveis e ocultos da aba principal."""
         if hasattr(self, "btn_analyze"):
-            self.btn_analyze.setStyleSheet(obter_estilo_btn_analyze(is_dark, enabled=self.btn_analyze.isEnabled()))
-        if hasattr(self, "btn_convert") and self.btn_convert.isVisible():
-            self.btn_convert.setStyleSheet(obter_estilo_btn_convert(is_dark))
-        if hasattr(self, "btn_cancel") and self.btn_cancel.isVisible():
+            self.btn_analyze.setStyleSheet(
+                obter_estilo_btn_analyze(
+                    is_dark, enabled=self.btn_analyze.isEnabled()
+                )
+            )
+        if hasattr(self, "btn_cancel"):
             self.btn_cancel.setStyleSheet(obter_estilo_btn_cancel(is_dark))
 
-        # Atualiza botões do controlador se ativos
         ctrl = getattr(self, "controller", None)
         if ctrl:
-            if hasattr(ctrl, "btn_mux") and ctrl.btn_mux.isVisible():
+            if hasattr(ctrl, "btn_mux"):
                 ctrl.btn_mux.setStyleSheet(obter_estilo_btn_mux(is_dark))
-            if hasattr(ctrl, "btn_sync_audio") and ctrl.btn_sync_audio.isVisible():
+            if hasattr(ctrl, "btn_sync_audio"):
                 ctrl.btn_sync_audio.setStyleSheet(obter_estilo_btn_sync_audio(is_dark))
-            if hasattr(ctrl, "btn_segmented") and ctrl.btn_segmented.isVisible():
+            if hasattr(ctrl, "btn_temporal"):
+                ctrl.btn_temporal.setStyleSheet(obter_estilo_btn_temporal(is_dark))
+            if hasattr(ctrl, "btn_segmented"):
                 ctrl.btn_segmented.setStyleSheet(obter_estilo_btn_segmented(is_dark))
 
     def _handle_about_link(self, link):
@@ -650,18 +1438,20 @@ class MainWindow(QMainWindow):
 
         top_widget = QWidget()
         cards_layout = QHBoxLayout(top_widget)
-        self.card_guide = DragDropCard(tr("card_guia"), "🎥")
-        self.card_dubbed = DragDropCard(tr("card_dublado"), "🎙️")
+        cards_layout.setSpacing(12)
+        self.card_guide = DragDropCard(tr("card_guia"), "", icon_name="film")
+        self.card_dubbed = DragDropCard(tr("card_dublado"), "", allow_multiple=True, icon_name="mic")
         cards_layout.addWidget(self.card_guide)
         cards_layout.addWidget(self.card_dubbed)
 
         bottom_widget = QWidget()
         bottom_layout = QVBoxLayout(bottom_widget)
+        self.sync_bottom_layout = bottom_layout
 
         self.result_label = ResultLabel(tr("status_aguardando"))
         self.result_label.setWordWrap(True)
 
-        # ── CONSOLE (TERMINAL) — ocupa o lugar do relatório durante os processos ──
+        # ── CONSOLE (TERMINAL) - ocupa o lugar do relatório durante os processos ──
         self.console_text = QTextEdit()
         self.console_text.setReadOnly(True)
         self.console_text.setVisible(False)
@@ -671,29 +1461,25 @@ class MainWindow(QMainWindow):
 
         self.progress_lbl = OperationStatusLabel(tr("status_operacao"))
         self.progress_bar = QProgressBar()
+        configurar_barra_progresso(self.progress_bar)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFixedHeight(25)
 
         btn_layout = QHBoxLayout()
+        self.sync_action_layout = btn_layout
         self.btn_analyze = QPushButton(tr("btn_analisar"))
-        self.btn_analyze.setMinimumHeight(45)
+        self.btn_analyze.setMinimumHeight(40)
         self.btn_analyze.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_analyze.setToolTip(tr("tooltip_analisar"))
         self.btn_analyze.setEnabled(False)
         self.btn_analyze.setStyleSheet(obter_estilo_btn_analyze(self.is_dark, enabled=False))
-        self.btn_convert = QPushButton(tr("btn_corrigir"))
-        self.btn_convert.setMinimumHeight(45)
-        self.btn_convert.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_convert.setToolTip(tr("tooltip_corrigir"))
-        self.btn_convert.setEnabled(False)
-        self.btn_convert.hide()
         self.btn_cancel = QPushButton(tr("btn_cancelar"))
-        self.btn_cancel.setMinimumHeight(45)
+        self.btn_cancel.setMinimumHeight(40)
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cancel.hide()
         btn_layout.addWidget(self.btn_analyze)
-        btn_layout.addWidget(self.btn_convert)
         btn_layout.addWidget(self.btn_cancel)
+        for button in (self.btn_analyze, self.btn_cancel):
+            self.watch_sync_action_button(button)
 
         bottom_layout.addWidget(self.result_label)
         bottom_layout.addWidget(self.console_text)
@@ -712,10 +1498,44 @@ class MainWindow(QMainWindow):
         self.lipsync_text.setReadOnly(True)
         self.lipsync_text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.lipsync_text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.lipsync_text.installEventFilter(self)
+        self.lipsync_text.viewport().installEventFilter(self)
         layout.addWidget(self.lipsync_text)
+
+    def _rolar_lipsync_teclado(self, key: int) -> bool:
+        if not hasattr(self, "lipsync_text"):
+            return False
+        bar = self.lipsync_text.verticalScrollBar()
+        if bar.maximum() <= bar.minimum():
+            return False
+        step = bar.singleStep() or 20
+        if key == Qt.Key.Key_Up:
+            bar.setValue(bar.value() - step)
+        elif key == Qt.Key.Key_Down:
+            bar.setValue(bar.value() + step)
+        elif key == Qt.Key.Key_PageUp:
+            bar.setValue(bar.value() - bar.pageStep())
+        elif key == Qt.Key.Key_PageDown:
+            bar.setValue(bar.value() + bar.pageStep())
+        elif key == Qt.Key.Key_Home:
+            bar.setValue(bar.minimum())
+        elif key == Qt.Key.Key_End:
+            bar.setValue(bar.maximum())
+        else:
+            return False
+        controller = getattr(bar, "_activity_controller", None)
+        if controller is not None:
+            controller.reveal()
+        return True
 
     def _setup_log_tab(self):
         layout = QVBoxLayout(self.tab_log)
+        self.btn_open_synclog_folder = QPushButton(tr("btn_abrir_pasta_synclog"))
+        self.btn_open_synclog_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_synclog_folder.setToolTip(tr("tooltip_abrir_pasta_synclog"))
+        self.btn_open_synclog_folder.setEnabled(False)
+        self.btn_open_synclog_folder.clicked.connect(self._open_synclog_folder)
+
         self.btn_open_synclog = QPushButton(tr("btn_abrir_historico_salvo"))
         self.btn_open_synclog.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_synclog.setToolTip(tr("tooltip_abrir_historico_salvo"))
@@ -736,29 +1556,41 @@ class MainWindow(QMainWindow):
         log_footer.setContentsMargins(0, 0, 0, 0)
         log_footer.addWidget(self.synclog_status_label)
         log_footer.addStretch()
+        log_footer.addWidget(self.btn_open_synclog_folder)
         log_footer.addWidget(self.btn_open_synclog)
         layout.addLayout(log_footer)
 
-    def set_synclog_status(self, path: str, has_history: bool) -> None:
+    def set_synclog_status(self, path: str, has_history: bool, error: str = "") -> None:
         """Atualiza o rodapé e habilita a abertura apenas para um histórico salvo."""
         self._synclog_path = os.path.abspath(path) if path else ""
         available = bool(has_history and self._synclog_path and os.path.isfile(self._synclog_path))
+        folder = os.path.dirname(self._synclog_path) if self._synclog_path else ""
+        self.btn_open_synclog_folder.setEnabled(bool(folder and os.path.isdir(folder)))
         self.btn_open_synclog.setEnabled(available)
-        self.synclog_status_label.setText(
-            tr("synclog_status_salvo") if available else tr("synclog_status_sem_historico")
-        )
+        if error:
+            text = tr("log_synclog_erro").format(erro=error)
+        else:
+            text = tr("synclog_status_salvo") if available else tr("synclog_status_sem_historico")
+        self.synclog_status_label.setText(text)
 
     def _open_synclog(self) -> None:
         path = getattr(self, "_synclog_path", "")
         if path and os.path.isfile(path):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    def _open_synclog_folder(self) -> None:
+        path = getattr(self, "_synclog_path", "")
+        folder = os.path.dirname(path) if path else ""
+        if folder and os.path.isdir(folder):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
     def _setup_about_tab(self):
         layout = QVBoxLayout(self.tab_about)
-        self.about_text = QTextBrowser()
+        self.about_text = AboutTextBrowser()
         self.about_text.setReadOnly(True)
         self.about_text.setOpenLinks(False)
         self.about_text.setOpenExternalLinks(False)
+        self.about_text.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self.about_text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.about_text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.about_text.anchorClicked.connect(self._handle_about_link)
@@ -868,13 +1700,13 @@ class MainWindow(QMainWindow):
             return messages
 
         lines = [
-            f"Arquivo: {os.path.basename(source_path)}",
-            f"Origem: {os.path.basename(source_path)}",
-            f"Iniciado em: {group.get('started_at', '')}",
+            tr("log_group_file").format(value0=os.path.basename(source_path)),
+            tr("log_group_source").format(value0=os.path.basename(source_path)),
+            tr("log_group_started").format(value0=group.get('started_at', '')),
         ]
         output_path = group.get("output_path")
         if output_path:
-            lines.append(f"Saída: {os.path.basename(output_path)}")
+            lines.append(tr("log_group_output").format(value0=os.path.basename(output_path)))
         if messages:
             lines.extend(["", messages])
 
@@ -883,11 +1715,11 @@ class MainWindow(QMainWindow):
             technical_time = group.get("started_at", "")[-8:]
             lines.extend([
                 "",
-                "[DETALHES TÉCNICOS]",
-                f"[{technical_time}] Origem completa: {source_path}",
+                tr("log_group_technical"),
+                tr("log_group_source_full").format(value0=technical_time, value1=source_path),
             ])
             if output_path:
-                lines.append(f"[{technical_time}] Saída completa: {output_path}")
+                lines.append(tr("log_group_output_full").format(value0=technical_time, value1=output_path))
             lines.extend(self._format_log_entry(message) for message in technical_messages)
         return "\n".join(lines).strip()
 

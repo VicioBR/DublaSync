@@ -1,23 +1,52 @@
 import sys
 import os
-import ctypes
 import datetime
 import re
 import threading
 import traceback
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QProxyStyle, QStyle
 from PySide6.QtGui import QIcon
 from PySide6.QtCore import QSettings
 from ui.main_window import MainWindow
-from controllers.main_controller import MainController
+from ui.widgets.tooltips import install_global_tooltip_wrapping
+from controllers.main_controller import MainController, _criar_icone_mensagem
+from utils.app_paths import sync_log_path, write_text_atomic
+from utils.app_identity import configure_application_identity
 
 
-SYNCLOG_FILE = "SyncLog.log"
+SYNCLOG_FILE = sync_log_path(migrate_legacy=True)
 LOG_SEPARATOR = "###############################################"
 EMOJI_PATTERN = re.compile(
     "[\U0001F000-\U0001FAFF\U00002700-\U000027BF\U0000FE0F\U0000200D]"
 )
 _crash_log_lock = threading.Lock()
+
+
+class TooltipDelayStyle(QProxyStyle):
+    """Padroniza ícones de mensagem e o atraso dos tooltips."""
+
+    TOOLTIP_WAKE_UP_DELAY_MS = 1500
+
+    def styleHint(self, hint, option=None, widget=None, return_data=None):
+        if hint == QStyle.StyleHint.SH_ToolTip_WakeUpDelay:
+            return self.TOOLTIP_WAKE_UP_DELAY_MS
+        return super().styleHint(hint, option, widget, return_data)
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric == QStyle.PixelMetric.PM_MessageBoxIconSize:
+            return 32
+        return super().pixelMetric(metric, option, widget)
+
+    def standardIcon(self, standard_icon, option=None, widget=None):
+        icons = {
+            QStyle.StandardPixmap.SP_MessageBoxWarning: "aviso",
+            QStyle.StandardPixmap.SP_MessageBoxCritical: "erro",
+            QStyle.StandardPixmap.SP_MessageBoxInformation: "info",
+            QStyle.StandardPixmap.SP_MessageBoxQuestion: "info",
+        }
+        if standard_icon in icons:
+            return QIcon(_criar_icone_mensagem(icons[standard_icon]))
+        return super().standardIcon(standard_icon, option, widget)
 
 
 def _registrar_falha_inesperada(exc_type, exc_value, exc_traceback) -> None:
@@ -41,10 +70,12 @@ def _registrar_falha_inesperada(exc_type, exc_value, exc_traceback) -> None:
                 f"{entry}\n\n{LOG_SEPARATOR}\n\n{previous_content}"
                 if previous_content else entry
             )
-            with open(SYNCLOG_FILE, "w", encoding="utf-8") as file:
-                file.write(content)
-    except OSError:
-        pass
+            write_text_atomic(SYNCLOG_FILE, content)
+    except OSError as error:
+        try:
+            print(f"Não foi possível registrar a falha no SyncLog: {error}", file=sys.stderr)
+        except Exception:
+            pass
 
 
 def _instalar_registro_global_de_falhas() -> None:
@@ -74,19 +105,19 @@ def resource_path(relative_path):
     try:
         base_path = sys._MEIPASS
     except Exception:
-        base_path = os.path.abspath(".")
+        base_path = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(base_path, relative_path)
 
 def main():
     _instalar_registro_global_de_falhas()
-    if os.name == 'nt':
-        # Cria um ID único para o seu aplicativo no Windows
-        myappid = 'vicio.audiosync.cdd.1.0'
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
+    # Atalhos Windows comuns usam a identidade atribuída pelo próprio Shell.
+    # Um AppUserModelID explícito apenas no processo criava outro grupo.
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
-    # Buscando o arquivo .png
-    icon_path = resource_path("icone.png")
+    configure_application_identity(app)
+    app.setStyle(TooltipDelayStyle("Fusion"))
+    install_global_tooltip_wrapping(app)
+    # Ícone com múltiplos tamanhos, incluído também no executável.
+    icon_path = resource_path(os.path.join("assets", "DublaSync.ico"))
     app_icon = QIcon(icon_path)
     if app_icon.isNull():
         QMessageBox.warning(
@@ -101,6 +132,8 @@ def main():
     tema_salvo = QSettings("Vicio", "DublaSync").value("tema", "escuro")
     if tema_salvo == "claro":
         window.aplicar_tema_claro()
+    elif tema_salvo == "cobalto":
+        window.aplicar_tema_cobalto()
     else:
         window.aplicar_tema_escuro()
     controller = MainController(window)

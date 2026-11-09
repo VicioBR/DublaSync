@@ -1,11 +1,12 @@
-"""Threads de verificação e instalação do FFmpeg — mantêm a interface responsiva."""
-import os
+"""Threads de verificação e instalação do FFmpeg - mantêm a interface responsiva."""
 import subprocess
 import tempfile
+import shutil
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from utils import ffmpeg_tools as ft
 from utils.translations import tr
+from utils.process_control import terminate_process_async
 
 
 class FFmpegVerifier(QThread):
@@ -13,7 +14,10 @@ class FFmpegVerifier(QThread):
     finished = Signal(dict)
 
     def run(self) -> None:
-        self.finished.emit(ft.verify())
+        result = ft.verify()
+        if result.get("ok"):
+            result["cleanup"] = ft.cleanup_local_ffmpeg_artifacts(result["path"])
+        self.finished.emit(result)
 
 
 class FFmpegInstaller(QThread):
@@ -31,7 +35,7 @@ class FFmpegInstaller(QThread):
     def cancel(self) -> None:
         self._cancelled = True
         if self.process:
-            self.process.terminate()
+            terminate_process_async(self.process)
 
     def run(self) -> None:
         try:
@@ -57,13 +61,14 @@ class FFmpegInstaller(QThread):
                 return
             if not result["ok"]:
                 raise RuntimeError(
-                    "Nenhuma instalação compatível do FFmpeg com o filtro rubberband foi encontrada."
+                    tr("installer_rubberband_missing")
                 )
 
             self.progress.emit(tr("iw_atualizando_path"), 95)
             bin_dir = str(Path(result["path"]).parent)
             ft.salvar_caminho_ffmpeg(bin_dir)
             ft.refresh_path()
+            result["cleanup"] = ft.cleanup_local_ffmpeg_artifacts(result["path"])
             if ft.add_to_user_path(bin_dir):
                 self.progress.emit(tr("iw_path_atualizado"), 97)
             self.progress.emit(tr("verificacao_concluida"), 100)
@@ -114,8 +119,7 @@ class FFmpegInstaller(QThread):
 
     def _install_fallback(self) -> str:
         self.progress.emit(tr("iw_baixando_build"), 55)
-        base = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()))
-        dest_dir = base / "DublaSync" / "ffmpeg"
+        dest_dir = ft.local_ffmpeg_directory()
         dest_dir.mkdir(parents=True, exist_ok=True)
         archive_name = ft.FALLBACK_URL.split("/")[-1]
         archive_path = dest_dir / archive_name
@@ -130,13 +134,16 @@ class FFmpegInstaller(QThread):
         # Nunca misture uma extração nova com releases anteriores: além de
         # evitar arquivos residuais, isto assegura que validaremos o build
         # baixado nesta execução, e não um executável antigo na mesma pasta.
-        extract_dir = Path(tempfile.mkdtemp(prefix="release-", dir=dest_dir))
-        ft.extract_archive(archive_path, extract_dir)
         try:
+            extract_dir = Path(tempfile.mkdtemp(prefix="release-", dir=dest_dir))
+            try:
+                ft.extract_archive(archive_path, extract_dir)
+                bin_dir = ft.find_ffmpeg_bin(extract_dir)
+                if not bin_dir:
+                    raise RuntimeError(tr("installer_fallback_missing"))
+                return bin_dir
+            except Exception:
+                shutil.rmtree(extract_dir, ignore_errors=True)
+                raise
+        finally:
             archive_path.unlink(missing_ok=True)
-        except Exception:
-            pass
-        bin_dir = ft.find_ffmpeg_bin(extract_dir)
-        if not bin_dir:
-            raise RuntimeError("A instalação de fallback não contém ffmpeg.exe.")
-        return bin_dir

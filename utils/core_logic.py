@@ -7,6 +7,7 @@ from typing import Optional, Tuple, Dict, Any, List, Set
 import numpy as np
 from scipy import signal
 from scipy.io import wavfile
+from utils.translations import tr
 from utils.ffmpeg_tools import run_ffmpeg_subprocess
 
 
@@ -44,7 +45,7 @@ def check_dependencies() -> None:
     if not os.name == 'nt':
         import shutil
         if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
-            raise RuntimeError("FFmpeg ou FFprobe não encontrados no sistema.")
+            raise RuntimeError(tr("media_tools_missing"))
 
 
 def get_ffmpeg_audio_encoders() -> Set[str]:
@@ -67,7 +68,7 @@ def check_rubberband_available() -> bool:
 def get_file_info(filepath: str) -> Tuple[Optional[float], Optional[float], Dict[str, Any], List[Dict]]:
     """Extrai informações do arquivo via FFprobe."""
     if not os.path.exists(filepath):
-        raise FileNotFoundError("Arquivo não encontrado.")
+        raise FileNotFoundError(tr("media_file_not_found"))
     cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filepath]
     result = run_ffmpeg_subprocess(cmd)
     data = json.loads(result.stdout)
@@ -103,7 +104,8 @@ def format_elapsed_time(seconds: float) -> str:
 
 
 def extract_audio_chunk(filepath: str, outpath: str, start_time: float = 0.0,
-                        duration: float = 360.0, audio_idx: int = 0) -> None:
+                        duration: float = 360.0, audio_idx: int = 0,
+                        cancel_check=None) -> None:
     """Extrai trecho de áudio em PCM (mono, 8 kHz).
 
     CORREÇÃO: agora captura a saída do FFmpeg e valida que o WAV resultante
@@ -116,22 +118,22 @@ def extract_audio_chunk(filepath: str, outpath: str, start_time: float = 0.0,
         '-t', f'{duration:.3f}', '-ac', '1', '-ar', '8000', '-c:a', 'pcm_s16le', outpath
     ]
     try:
-        run_ffmpeg_subprocess(cmd, capture=True, timeout=120)
+        run_ffmpeg_subprocess(cmd, capture=True, timeout=120, cancel_check=cancel_check)
+    except InterruptedError:
+        raise InterruptedError("Análise cancelada.") from None
     except subprocess.CalledProcessError as e:
         stderr = ((e.stderr or '') + (e.stdout or '')).strip()
         raise RuntimeError(
-            f"Falha ao extrair áudio de '{os.path.basename(filepath)}' "
-            f"(FFmpeg código {e.returncode}): {stderr[-500:]}"
+            tr("audio_extract_ffmpeg_error").format(value0=os.path.basename(filepath), value1=e.returncode, value2=stderr[-500:])
         ) from e
     except subprocess.TimeoutExpired as e:
         raise RuntimeError(
-            f"Tempo limite excedido ao extrair áudio de '{os.path.basename(filepath)}'."
+            tr("audio_extract_timeout").format(value0=os.path.basename(filepath))
         ) from e
     if not os.path.exists(outpath) or os.path.getsize(outpath) <= 44:
         raise RuntimeError(
-            f"Não foi possível extrair áudio de '{os.path.basename(filepath)}': "
-            f"o trecho em {start_time:.1f}s não retornou amostras "
-            f"(arquivo muito curto ou codec não decodificável)."
+            tr("audio_extract_empty").format(
+                value0=os.path.basename(filepath), value1=f"{start_time:.1f}")
         )
 
 
@@ -143,53 +145,60 @@ def ajustar_corte_para_silencio(
     radius: float = 4.0,
     max_move: float = 4.0,
     edge_guard: float = 0.05,
+    cancel_check=None,
+    fallback_cut: Optional[float] = None,
 ) -> float:
     """Move um corte ao centro do silêncio próximo, sem ultrapassar limites seguros.
 
-    A mesma política é usada pela análise segmentada e pela aplicação final,
-    para que o ponto apresentado ao usuário seja o ponto usado na correção.
+    Sem silêncio utilizável, retorna ``fallback_cut`` quando informado, ou
+    mantém ``cut``. Isso permite buscar perto de uma cena sem adotá-la apenas
+    porque nenhum silêncio foi encontrado.
     """
     try:
         cut = float(cut)
         audio_duration = float(audio_duration)
+        fallback = cut if fallback_cut is None else float(fallback_cut)
     except (TypeError, ValueError):
         return cut
     if cut <= edge_guard or cut >= audio_duration - edge_guard:
-        return cut
+        return fallback
     radius = max(0.5, min(float(radius), 10.0))
     max_move = max(0.0, float(max_move))
     start = max(0.0, cut - radius)
     end = min(audio_duration, cut + radius)
     duration = end - start
     if duration < 0.5:
-        return cut
+        return fallback
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
             wav_path = os.path.join(temp_dir, "snap.wav")
-            extract_audio_chunk(filepath, wav_path, start, duration, audio_idx)
+            extract_audio_chunk(
+                filepath, wav_path, start, duration, audio_idx,
+                cancel_check=cancel_check,
+            )
             sample_rate, data = wavfile.read(wav_path)
             if sample_rate <= 0 or data.size == 0:
-                return cut
+                return fallback
             if data.ndim > 1:
                 data = np.mean(data, axis=1)
             audio = data.astype(np.float32) / 32768.0
             window = int(max(1, sample_rate * 0.10))
             hop = int(max(1, sample_rate * 0.05))
             if len(audio) < window:
-                return cut
+                return fallback
             rms_values = [
                 float(np.sqrt(np.mean(audio[index:index + window] ** 2)))
                 for index in range(0, len(audio) - window + 1, hop)
             ]
             if not rms_values:
-                return cut
+                return fallback
             rms = np.array(rms_values, dtype=np.float32)
             threshold = max(0.0015, min(0.004, float(np.median(rms)) * 0.45))
             if float(np.min(rms)) > threshold:
-                return cut
+                return fallback
             candidates = np.where(rms <= threshold)[0]
             if candidates.size == 0:
-                return cut
+                return fallback
             hop_seconds = hop / float(sample_rate)
             target_index = int(round((cut - start) / hop_seconds))
             target_index = max(0, min(rms.size - 1, target_index))
@@ -203,9 +212,9 @@ def ajustar_corte_para_silencio(
             center = (left + right) // 2
             snapped = start + center * hop_seconds + window / (2.0 * sample_rate)
             snapped = max(start, min(end, snapped))
-            return float(snapped) if abs(snapped - cut) <= max_move else cut
+            return float(snapped) if abs(snapped - cut) <= max_move else fallback
     except Exception:
-        return cut
+        return fallback
 
 
 # Cache do teste de suporte ao encoder experimental dca (DTS)
@@ -239,15 +248,22 @@ MIN_AMOSTRAS_CORRELACAO = 4000
 def calculate_sync_offset_detail(ref_path: str, target_path: str, start_ref: float = 0.0,
                                  start_target: float = 0.0,
                                  duration_ref: float = 360.0, duration_target: float = 360.0,
-                                 ref_audio_idx: int = 0, target_audio_idx: int = 0
+                                 ref_audio_idx: int = 0, target_audio_idx: int = 0,
+                                 cancel_check=None,
                                  ) -> Tuple[float, float, float]:
     """Correlação cruzada com métricas de qualidade.
     Retorna (offset_segundos, peak_ratio, energia_rms)."""
     with tempfile.TemporaryDirectory() as temp_dir:
         ref_wav = os.path.join(temp_dir, "ref.wav")
         target_wav = os.path.join(temp_dir, "target.wav")
-        extract_audio_chunk(ref_path, ref_wav, start_ref, duration_ref, ref_audio_idx)
-        extract_audio_chunk(target_path, target_wav, start_target, duration_target, target_audio_idx)
+        extract_audio_chunk(
+            ref_path, ref_wav, start_ref, duration_ref, ref_audio_idx,
+            cancel_check=cancel_check,
+        )
+        extract_audio_chunk(
+            target_path, target_wav, start_target, duration_target, target_audio_idx,
+            cancel_check=cancel_check,
+        )
         sr1, audio1 = wavfile.read(ref_wav)
         sr2, audio2 = wavfile.read(target_wav)
         if audio1.ndim > 1:
@@ -271,7 +287,7 @@ def calculate_sync_offset_detail(ref_path: str, target_path: str, start_ref: flo
         audio2 = audio2.astype(np.float32) / 32768.0
         correlation = signal.correlate(audio1, audio2, mode='full', method='fft')
         lags = signal.correlation_lags(audio1.size, audio2.size, mode='full')
-        peak_idx = int(np.argmax(correlation))
+        peak_idx = int(np.argmax(np.abs(correlation)))
         lag = lags[peak_idx]
         offset = lag / sr1
         true_offset = offset + start_ref - start_target
@@ -300,4 +316,4 @@ def select_audio_output(codec_name: str, bitrate: str, available_encoders: Set[s
     for fallback in [('flac', '.flac', False), ('ac3', '.ac3', True), ('pcm_s16le', '.wav', False)]:
         if fallback[0] in available_encoders:
             return fallback
-    raise RuntimeError("Nenhum encoder compatível encontrado.")
+    raise RuntimeError(tr("audio_encoder_missing"))

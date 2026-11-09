@@ -3,12 +3,16 @@ import os
 import re
 import shutil
 import subprocess
+import json
 import zipfile
 import hashlib
 import hmac
+from uuid import uuid4
 from pathlib import Path
 from typing import Callable, Dict, Optional
 from urllib.request import Request, urlopen
+from utils.translations import tr
+from utils.process_control import process_creationflags, run_cancellable
 
 try:
     import py7zr
@@ -28,15 +32,76 @@ FALLBACK_SHA256_URL: str = f"{FALLBACK_URL}.sha256"
 USER_AGENT: str = "DublaSync/1.0"
 
 
+def local_ffmpeg_directory() -> Path:
+    """Retorna a pasta gerenciada pelo instalador alternativo do DublaSync."""
+    base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    return base / "DublaSync" / "ffmpeg"
+
+
+def cleanup_local_ffmpeg_artifacts(active_executable: str | Path) -> dict:
+    """Remove instalações locais antigas sem tocar no FFmpeg validado."""
+    root = local_ffmpeg_directory()
+    result = {"removed": [], "failed": []}
+    if not root.is_dir():
+        return result
+
+    root_resolved = root.resolve()
+    active_path = Path(active_executable).resolve(strict=False)
+    try:
+        active_relative = active_path.relative_to(root_resolved)
+    except ValueError:
+        active_root = None
+    else:
+        if not active_relative.parts or active_relative.parts[0].lower() == "bin":
+            active_root = root_resolved
+        else:
+            active_root = root_resolved / active_relative.parts[0]
+
+    for child in list(root.iterdir()):
+        child_resolved = child.resolve(strict=False)
+        if active_root is not None and (
+            active_root == root_resolved or child_resolved == active_root
+        ):
+            continue
+
+        name = child.name.lower()
+        managed_directory = child.is_dir() and (
+            name.startswith("release-")
+            or (name.startswith("ffmpeg-") and name.endswith("_build"))
+        )
+        managed_archive = child.is_file() and (
+            (name.startswith("ffmpeg") and child.suffix.lower() in {".zip", ".7z"})
+            or (name.startswith(".ffmpeg") and ".download-" in name)
+        )
+        if not managed_directory and not managed_archive:
+            continue
+
+        try:
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+            result["removed"].append(str(child))
+        except OSError as error:
+            result["failed"].append((str(child), str(error)))
+
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+    return result
+
+
 def _creationflags() -> int:
     """Retorna flags para evitar uma janela de console no Windows."""
-    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    return process_creationflags()
 
 
-def run_ffmpeg_subprocess(cmd: list, timeout: int = 60, check: bool = True, capture: bool = True) -> subprocess.CompletedProcess:
+def run_ffmpeg_subprocess(cmd: list, timeout: int = 60, check: bool = True,
+                          capture: bool = True, cancel_check=None) -> subprocess.CompletedProcess:
     """Wrapper centralizado para chamadas do FFmpeg/FFprobe.
     Aplica automaticamente flags para ocultar janela no Windows, encoding UTF-8 e tratamento de erros."""
-    return subprocess.run(
+    return run_cancellable(
         cmd,
         capture_output=capture,
         text=True,
@@ -44,8 +109,23 @@ def run_ffmpeg_subprocess(cmd: list, timeout: int = 60, check: bool = True, capt
         errors='replace',
         timeout=timeout,
         creationflags=_creationflags(),
-        check=check
+        check=check,
+        cancel_check=cancel_check,
     )
+
+def has_audio_stream(path: str) -> bool:
+    """Reconhece áudio pelo conteúdo, sem limitar as extensões de entrada."""
+    try:
+        result = run_ffmpeg_subprocess(
+            ["ffprobe", "-v", "error", "-select_streams", "a",
+             "-show_entries", "stream=index", "-of", "json", str(path)],
+            timeout=10,
+        )
+        data = json.loads(result.stdout)
+        return isinstance(data, dict) and bool(data.get("streams"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
 
 def salvar_caminho_ffmpeg(bin_dir: str) -> None:
     """Grava a pasta do FFmpeg nas configurações do app (lembrada na próxima vez)."""
@@ -316,7 +396,7 @@ def obter_checksum_sha256(url: str) -> str:
         text = response.read().decode("utf-8", errors="replace")
     match = re.search(r"\b([a-fA-F0-9]{64})\b", text)
     if not match:
-        raise RuntimeError("O fornecedor não publicou um SHA-256 válido para o arquivo.")
+        raise RuntimeError(tr("ffmpeg_download_hash_missing"))
     return match.group(1).lower()
 
 
@@ -324,13 +404,13 @@ def verificar_checksum_sha256(path: Path, esperado: str) -> None:
     """Confirma a integridade de um arquivo antes de extraí-lo."""
     esperado_normalizado = (esperado or "").strip().lower()
     if not re.fullmatch(r"[a-f0-9]{64}", esperado_normalizado):
-        raise ValueError("SHA-256 esperado inválido.")
+        raise ValueError(tr("ffmpeg_download_hash_invalid"))
     digest = hashlib.sha256()
     with open(path, "rb") as file_obj:
         for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
             digest.update(chunk)
     if not hmac.compare_digest(digest.hexdigest(), esperado_normalizado):
-        raise RuntimeError("A verificação de integridade do download do FFmpeg falhou.")
+        raise RuntimeError(tr("ffmpeg_download_integrity_error"))
 
 
 def download_file(url: str, dest: Path,
@@ -338,22 +418,31 @@ def download_file(url: str, dest: Path,
                   cancel_cb: Optional[Callable[[], bool]] = None,
                   expected_sha256: Optional[str] = None) -> None:
     """Baixa um arquivo com callback de progresso (0-99) e suporte a cancelamento."""
+    destination = Path(dest)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(
+        f".{destination.name}.download-{uuid4().hex}"
+    )
     request = Request(url, headers={"User-Agent": USER_AGENT})
-    with urlopen(request, timeout=60) as response, open(dest, "wb") as out:
-        total = int(response.headers.get("Content-Length", 0))
-        done = 0
-        while True:
-            if cancel_cb and cancel_cb():
-                raise InterruptedError("Download cancelado pelo usuário.")
-            chunk = response.read(262144)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            if progress_cb and total > 0:
-                progress_cb(min(99, int(done * 100 / total)))
-    if expected_sha256:
-        verificar_checksum_sha256(dest, expected_sha256)
+    try:
+        with urlopen(request, timeout=60) as response, open(temporary, "wb") as out:
+            total = int(response.headers.get("Content-Length", 0))
+            done = 0
+            while True:
+                if cancel_cb and cancel_cb():
+                    raise InterruptedError("Download cancelado pelo usuário.")
+                chunk = response.read(262144)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                if progress_cb and total > 0:
+                    progress_cb(min(99, int(done * 100 / total)))
+        if expected_sha256:
+            verificar_checksum_sha256(temporary, expected_sha256)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 def _validate_archive_members(member_names, dest_dir: Path) -> None:
     """Impede arquivos de arquivo compactado de escaparem da pasta destino."""
@@ -363,7 +452,7 @@ def _validate_archive_members(member_names, dest_dir: Path) -> None:
         try:
             target.relative_to(destination)
         except ValueError as exc:
-            raise RuntimeError("Arquivo compactado contém um caminho inseguro.") from exc
+            raise RuntimeError(tr("ffmpeg_archive_unsafe_path")) from exc
 
 
 def extract_archive(archive_path: Path, dest_dir: Path) -> None:
@@ -371,7 +460,7 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> None:
     nome = str(archive_path).lower()
     if nome.endswith(".7z"):
         if not HAS_PY7ZR:
-            raise RuntimeError("Biblioteca 'py7zr' não encontrada. Rode 'pip install py7zr'.")
+            raise RuntimeError(tr("ffmpeg_py7zr_missing"))
         with py7zr.SevenZipFile(archive_path, mode='r') as z:
             _validate_archive_members(z.getnames(), dest_dir)
             z.extractall(path=dest_dir)
@@ -380,4 +469,4 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> None:
             _validate_archive_members((item.filename for item in z.infolist()), dest_dir)
             z.extractall(dest_dir)
     else:
-        raise ValueError("Formato de arquivo não suportado.")
+        raise ValueError(tr("ffmpeg_archive_format_unsupported"))
