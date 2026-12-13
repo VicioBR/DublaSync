@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.styles import configurar_barra_progresso, obter_estilo_btn_analyze, obter_estilo_btn_cancel, obter_estilo_btn_utilitario, tema_cobalto_ativo
+from ui.widgets.batch_project_icons import set_sync_action_icon
 from utils.core_logic import format_elapsed_time
 from utils.extraction import (
     ExtractionItem, core_extraction_item, is_aac_codec, is_ac3_audio,
@@ -251,6 +252,8 @@ class ExtractionTab(QWidget):
         )
         self.btn_extract.setStyleSheet(obter_estilo_btn_analyze(is_dark, enabled=self.btn_extract.isEnabled()))
         self.btn_cancel.setStyleSheet(obter_estilo_btn_cancel(is_dark))
+        set_sync_action_icon(self.btn_extract, "extract", is_dark)
+        set_sync_action_icon(self.btn_cancel, "cancel", is_dark)
 
     def _choose_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, tr("extract_add_files"), "", tr("filtro_midia"))

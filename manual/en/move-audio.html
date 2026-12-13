@@ -1,0 +1,28 @@
+<h1>Move audio</h1>
+<p>Move an interval of <b>Adjusted dub</b> earlier or later. Compare its position against <b>Original audio</b>.</p>
+<ul><li><a href="#move-audio.mode">Enable and drag</a></li><li><a href="#move-audio.initial">Initial interval</a></li><li><a href="#move-audio.whole">Entire audio</a></li><li><a href="#move-audio.values">Edit the move in milliseconds</a></li></ul>
+<h2><a name="move-audio.mode"></a>Enable and drag</h2>
+<p><img src="help-image:move-audio" width="820" alt="Active Move audio button and an orange section of the dubbed waveform"></p>
+<ol><li>Move audio is on.</li><li>Shifted peaks are orange. Hatched areas are still being prepared.</li></ol>
+
+<ol>
+  <li>Show the waveforms and click <b>Move audio</b> or press <kbd>M</kbd>. The pointer changes to a double arrow where the lower waveform supports moves.</li>
+  <li>Drag a free area of the interval. Left advances the dub and right delays it. The plan limits the drag to the available interval. Checkpoint controls keep their <a href="help:correction.red-block">editing gestures</a>. Turn off the player Loop to edit.</li>
+  <li>Release to confirm. Press <kbd>Esc</kbd> during the drag to cancel or use <a href="help:history.undo">Undo</a> after release.</li>
+</ol>
+<p>If audio is removed, hover over the orange scissors to see the duration in milliseconds. An orange region can show silence where the move adds space. Listen at both boundaries.</p>
+<h2><a name="move-audio.initial"></a>Initial interval</h2>
+<p><img src="help-image:initial-interval" width="228" alt="Initial interval control beside SmartSync"></p>
+<p class="figure-caption">The value adjusts the initial interval. The wand analyzes the same interval automatically.</p>
+
+<p><b>Initial interval</b> runs from zero to the first checked checkpoint. A checked checkpoint at zero takes its place in the plan. With Move audio on, click the value to edit it in the header. If there is more than one interval, choose it by time.</p>
+<p>Right-double-click the value to clear its manual move. If the control offers to reapply the automatic initial offset, click it to use the engine's suggestion. The wand analyzes the interval with <a href="help:smart-sync.execute">SmartSync</a>.</p>
+<h2><a name="move-audio.whole"></a>Entire audio</h2>
+<p>When no checkpoint is checked and editing is available, use <b>Entire audio</b> to shift all of Adjusted dub. With checked checkpoints, each interval can have its own move. <b>Correction</b> shows how much time is added or removed at a splice.</p>
+<h2><a name="move-audio.values"></a>Edit the move in milliseconds</h2>
+<p><img src="help-image:move-editor" width="210" alt="Inline editor for the initial interval move"></p>
+<p class="figure-caption">Enter the move in milliseconds for the section shown.</p>
+
+<p>Double-click a value in the <b>Move audio</b> column. In <b>Initial interval</b> or <b>Entire audio</b>, click once. Pick the interval if a selector appears.</p>
+<p>Enter the total move you want to keep. Replacing <b>+60 ms</b> with <b>-40 ms</b> sets the final value to <b>-40 ms</b>. Enter <b>0</b> to clear the move. The editor arrows step by 1 ms between -10 and 10 ms and by 10 ms outside that range. Outside that range, the first arrow click rounds a value that is not already a multiple of 10 to the nearest multiple. The arrow direction breaks ties.</p>
+<p>The inline editor previews the move on the waveform. Press <kbd>Enter</kbd> or click out to confirm. Use <kbd>Esc</kbd> to discard. The confirmed change is recorded in history.</p>

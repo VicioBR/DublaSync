@@ -1,0 +1,58 @@
+<h1>Lendo as formas de onda</h1>
+<p>As duas waveforms mostram o áudio ao longo da mesma régua de tempo. A altura dos picos ajuda a localizar sons reconhecíveis, como o começo de uma fala ou uma batida. Compare a posição desses sons e confirme a sincronia pela escuta.</p>
+
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <ul>
+    <li><a href="#tracks">Identificar cada faixa</a></li>
+    <li><a href="#waveforms.labels">Cores e marcas-d'água</a></li>
+    <li><a href="#waveforms.gain">Ajustar a altura da onda</a></li>
+    <li><a href="help:waveforms.zoom">Zoom e navegação</a></li>
+    <li><a href="#waveforms.needle">Mover a agulha e conferir um trecho</a></li>
+    <li><a href="#waveforms.markers">Reconhecer marcadores e indicadores</a></li>
+    <li><a href="#waveforms.resize">Exibir e redimensionar as faixas</a></li>
+  </ul>
+</td></tr></table>
+
+<h2><a name="tracks"></a>Identificar cada faixa</h2>
+<p><img src="help-image:waveforms" width="820" alt="Duas waveforms em tema escuro com cinco marcadores"></p>
+<ol><li>Áudio original na faixa superior.</li><li>Dublagem ajustada na faixa inferior.</li><li>Agulha de reprodução.</li><li>Zoom +.</li><li>Zoom -.</li></ol>
+
+<p>A faixa superior mostra o <a href="help:waveforms.original">Áudio original</a>, que serve como referência de escuta e de comparação. A faixa inferior mostra a <a href="help:waveforms.adjusted">Dublagem ajustada</a>. Aplique quebras, correções e deslocamentos na faixa inferior.</p>
+<p>As duas faixas compartilham a posição da agulha, a seleção de <a href="help:player.loop">Loop</a> e o intervalo visível. O seletor do player determina qual áudio é reproduzido nos alto-falantes ou nos fones.</p>
+
+<h2><a name="waveforms.labels"></a>Cores e marcas-d'água</h2>
+<ul>
+  <li><b>Régua e picos.</b> Leia o tempo da esquerda para a direita. A linha central indica amplitude zero nos trechos já carregados. Picos mais altos indicam maior amplitude naquele ponto do desenho.</li>
+  <li><b>Marcas-d'água.</b> Os nomes <b>Áudio original</b> e <b>Dublagem ajustada</b> identificam as faixas. No tema Escuro, o original tem tons dourados e a dublagem ajustada tem traço arroxeado.</li>
+  <li><b>Trecho em preparação.</b> Hachuras indicam regiões cujos dados de onda ainda estão sendo preparados ou estão indisponíveis. Quando houver espaço, a área exibe uma mensagem de preparação ou de erro. Uma linha central contínua pode representar silêncio já carregado.</li>
+  <li><b>Trechos movidos.</b> Na faixa inferior, laranja indica picos deslocados ou o silêncio inserido por <b>Mover áudio</b>. A respectiva tesoura indica quanto áudio saiu do intervalo.</li>
+</ul>
+
+<h2><a name="waveforms.gain"></a>Ajustar a altura da onda</h2>
+<p><img src="help-image:waveform-gain" width="74" alt="Dois controles de altura das waveforms"></p>
+<p class="figure-caption">Há um controle vertical de altura para cada faixa.</p>
+
+<p>Use o controle vertical de <b>Altura da onda</b> à direita de cada faixa. Aumente-o para enxergar picos pequenos e reduza-o quando a onda preencher quase toda a altura. Cada faixa tem seu próprio controle. A régua e a posição dos sons continuam iguais. Para ajustar o que sai nos fones ou nos alto-falantes, use o <a href="help:player.audio">Volume do player</a>.</p>
+<p>Para a faixa superior, os atalhos padrão são <kbd>Ctrl+↑</kbd> e <kbd>Ctrl+↓</kbd>. Para a faixa inferior, use <kbd>Ctrl+Shift+↑</kbd> e <kbd>Ctrl+Shift+↓</kbd>. A roda sobre um controle de altura rola a janela.</p>
+
+<h2><a name="navigation"></a><a name="waveforms.needle"></a>Mover a agulha e conferir um trecho</h2>
+<ol>
+  <li>Com o Loop desligado, clique em um ponto livre da faixa superior para buscar aquele tempo. A agulha vermelha marca a posição nas duas faixas.</li>
+  <li>Arraste a alça redonda no alto da agulha para percorrer a região. Passe o ponteiro sobre a alça para ver o horário. Ao soltar, o player confirma a posição da busca.</li>
+  <li><a href="help:waveforms.zoom">Amplie a região</a> e compare os picos. Use o <a href="help:player.audio">seletor de áudio</a> para escutar as duas faixas no mesmo trecho.</li>
+</ol>
+<p>Mesmo com o Loop ativo, a alça de cima continua disponível para buscar. Na faixa inferior, um clique no bloco vermelho seleciona o checkpoint correspondente. Para percorrer a régua sem buscar nem editar, use <a href="help:waveforms.pan">Shift + arraste, o botão do meio ou Ctrl + roda</a>.</p>
+
+<h2><a name="waveforms.markers"></a>Reconhecer marcadores e indicadores</h2>
+<ul>
+  <li><b>Agulha de reprodução.</b> A linha vermelha compartilhada, com alça na faixa superior, acompanha o tempo selecionado ou reproduzido quando ele está dentro do intervalo visível.</li>
+  <li><b>Área do Loop.</b> A seleção realçada mostra o intervalo <b>A</b> a <b>B</b>. É possível arrastar a seleção e suas bordas em qualquer faixa enquanto o <a href="help:player.loop">Loop do player</a> está ativo.</li>
+  <li><b>Bloco vermelho e alças de correção.</b> Aparecem na Dublagem ajustada. A numeração identifica o checkpoint. O corpo ou a bolinha movem o ponto, e a extremidade usada para ajuste altera a correção. Consulte <a href="help:correction">Correção de sincronia</a> antes de arrastar.</li>
+  <li><b>Tesouras.</b> A rosa identifica uma correção negativa de checkpoint. A laranja marca o áudio retirado por <a href="help:move-audio">Mover áudio</a>. Passe o ponteiro sobre o ícone para consultar a duração.</li>
+  <li><b>Automático.</b> Na Segmentada, esse marcador indica o ponto original sugerido para a emenda. A dica informa o ponto original, o tempo da mudança detectada quando disponível e a distância entre eles.</li>
+</ul>
+
+<h2><a name="waveforms.resize"></a>Exibir e redimensionar as faixas</h2>
+<p>Marque <b>Waveform</b> na barra da revisão para exibir as formas de onda. Desmarque para recolher o painel. O atalho padrão é <kbd>W</kbd>.</p>
+<p>Arraste a alça entre as faixas para ajustar a altura da faixa superior. Use a alça abaixo da área das waveforms para ajustar a altura da faixa inferior. Esse redimensionamento muda o espaço vertical do desenho. Para aproximar um intervalo de tempo, use <a href="help:waveforms.zoom">Zoom + ou a roda</a>. Se o conteúdo ultrapassar a área visível da janela, use a barra de rolagem da revisão.</p>

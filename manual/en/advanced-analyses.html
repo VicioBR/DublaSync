@@ -1,0 +1,52 @@
+<h1>Advanced analyses</h1>
+<p>When the offset changes during playback, use one of these analyses in the Synchronizer. Both accept a video or audio-only reference.</p>
+<ul>
+  <li><a href="help:introduction.temporal">Temporal Analysis</a> shows how sync changes from start to finish.</li>
+  <li><a href="help:introduction.segmented">Segmented Analysis</a> helps you review breaks between sections, such as when a dub lines up before a scene and starts running ahead or behind after it.</li>
+</ul>
+
+<p><img src="help-image:waveforms" width="870" alt="Both tracks in sync review"></p>
+<p class="figure-caption">Use the upper track as the reference and verify changes in the lower track.</p>
+
+<h2>What to listen for</h2>
+<ul>
+  <li><b>Constant offset.</b> A recognizable sound occurs with about the same timing difference at the beginning, middle and end. This timing difference is also called a <i>delay</i> or <i>offset</i>.</li>
+  <li><b>Sync break.</b> The timing difference jumps to a new value. A cut between two versions of the same scene can cause this.</li>
+  <li><b>Speed drift.</b> The timing difference gradually increases or decreases. Check the speed when the dub starts aligned and drifts farther from the reference as it plays.</li>
+</ul>
+<p>A <b>checkpoint</b> marks a place to review. In the <b>Correction</b> column, a positive value adds time to the dub and a negative value removes it. Values may be shown in milliseconds. 1,000 ms equals 1 second.</p>
+<p>Use <b>Original audio</b> as a reference for listening and comparison. Breaks, corrections and moves apply to <b>Adjusted dub</b>.</p>
+
+<h2><a name="getting-started.thresholds"></a>Set the minimum variation</h2>
+<p><img src="help-image:analysis-limits" width="565" alt="Analysis card with limits for Temporal and Segmented"></p>
+<p class="figure-caption">Each engine has its own positive and negative limits. Use Apply limits to save the selection.</p>
+
+<p>The minimum variation is the smallest change in offset the engine considers for detection. Use smaller limits to detect subtle changes or larger limits to focus on bigger changes.</p>
+<ol>
+  <li>Open <b>Settings</b> and find the <b>Analysis</b> card.</li>
+  <li>Under <b>Temporal Variation</b> or <b>Segmented Variation</b>, set the <b>Positive</b> and <b>Negative</b> limits for the engine in use. The two directions correspond to moving the dub later or earlier.</li>
+  <li>Choose <b>ms</b> or <b>s</b> for each value. For example, 100 ms equals 0.100 s.</li>
+  <li>Click <b>Apply limits</b> and look for the confirmation that the next analysis will use the saved values.</li>
+</ol>
+<p><b>Defaults</b> fills in the original values. Temporal uses +100 ms and -50 ms. Segmented uses +70 ms and -50 ms. Click <b>Apply limits</b> to save them. With tooltips enabled, hover over a field to see its accepted range.</p>
+<h2><a name="getting-started.analysis"></a>Run and review the analysis</h2>
+<ol>
+  <li>In the <b>Synchronizer</b>, click <b>Temporal Analysis</b> or <b>Segmented Analysis</b>. Follow progress in the main window. Click <b>Cancel</b> to stop the calculation while it runs.</li>
+  <li>In review, open the <b>Synchronization graph</b> and the <b>CheckPoints</b> table. Select a detected point and listen on both sides.</li>
+  <li>In the player, switch between <b>Original audio</b> and <b>Adjusted dub</b> when the adjusted track is available. Compare recognizable sounds at the beginning, middle and end.</li>
+  <li>Use the review controls that are available to adjust the affected region. Open <b>Synchronize</b> and choose an available output after checking the review.</li>
+</ol>
+<p>An empty table can still be used for listening. Temporal can show that no sync breaks were detected or that automatic correction is unavailable. Segmented can open a speed report in place of checkpoint review.</p>
+<p>When <b>Full analysis</b> is checked in the Analysis card, <b>Analyze Sync</b> first looks for breaks. If there are points to correct, it opens review. With no breaks, it continues to the Synchronizer analysis. The individual engine buttons launch the selected analysis directly.</p>
+<h2><a name="getting-started.speed"></a>Diagnose a speed difference</h2>
+<p><img src="help-image:speed-report" width="870" alt="Segmented report requesting a speed correction"></p>
+<p class="figure-caption">The speed report appears before checkpoint review when the engine requires a speed correction.</p>
+
+<p>If Segmented Analysis finds a sustained speed difference that needs correction, it shows the diagnosis and chart. For a known conversion, the chart shows the <b>Reference</b> FPS first and the estimated <b>Dubbing</b> FPS second. Other cases show the measured factor and percentage.</p>
+<ol>
+  <li>Return to the <b>Synchronizer</b> with both files loaded. Clear <b>Full analysis</b> in <b>Settings</b> if selected to start the speed analysis directly.</li>
+  <li>Click <b>Analyze Sync</b> and check the diagnosis. When it calls for a correction, open <b>Sync Audio</b>, choose the audio filter and select the option to adjust audio speed only. Confirm and review the factor in the speed dialog before generating the track.</li>
+  <li>Load the new audio as <b>Dubbing</b>, keep the same reference and run <b>Segmented Analysis</b> again to check for remaining breaks.</li>
+</ol>
+<p>Use a speed estimate inside checkpoint review as supporting information. The blocking report explicitly asks you to correct the speed in the Synchronizer.</p>
+<p><a href="help:interface">Find the review panels and controls</a></p>

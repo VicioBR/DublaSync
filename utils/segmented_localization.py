@@ -15,6 +15,10 @@ from utils import ffmpeg_tools
 from utils.process_control import run_cancellable
 
 RATE = 4000
+ALIGNMENT_WINDOW = 6.
+RELOCATION_STEP = 32.
+RELOCATION_LIMIT = 600.
+AUDIO_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 
 
 def _cancel(callback):
@@ -36,10 +40,14 @@ class Clip:
 class LocalAudio:
     """Lê somente a região solicitada, em estéreo e, se útil, canais frontais."""
     def __init__(self, reference, ref_idx, ref_start, dub, dub_idx, dub_start,
-                 cancel_cb=None):
+                 cancel_cb=None, *, rate=RATE, front=True, collapse_mono=False, run=None):
         self.sources = {"ref": (reference, ref_idx, ref_start),
                         "dub": (dub, dub_idx, dub_start)}
         self.cancel_cb = cancel_cb
+        self.rate = rate
+        self.front = front
+        self.collapse_mono = collapse_mono
+        self.run = run or run_cancellable
 
     def __call__(self, name, lo, hi):
         _cancel(self.cancel_cb)
@@ -50,33 +58,35 @@ class LocalAudio:
             raise ValueError("Invalid local audio interval")
         command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-ss",
                    f"{lo + origin:.9f}", "-i", path, "-map", f"0:a:{idx}",
-                   "-t", f"{hi - lo:.9f}", "-ac", "2", "-ar", str(RATE),
+                   "-t", f"{hi - lo:.9f}", "-ac", "2", "-ar", str(self.rate),
                    "-f", "f32le", "-"]
-        result = run_cancellable(command, capture_output=True, check=True, timeout=90,
-                                 cancel_check=self.cancel_cb,
-                                 creationflags=ffmpeg_tools._creationflags())
+        result = self.run(command, capture_output=True, check=True, timeout=90,
+                          cancel_check=self.cancel_cb,
+                          creationflags=ffmpeg_tools._creationflags())
         data = np.frombuffer(result.stdout, dtype="<f4")
-        if len(data) % 2 or len(data) < RATE * 2:
+        if len(data) % 2 or len(data) < self.rate * 2:
             raise ValueError("Incomplete local audio decode")
         stereo = data.reshape(-1, 2)
+        if self.collapse_mono and np.array_equal(stereo[:, 0], stereo[:, 1]):
+            return Clip(lo, {"mix": stereo[:, 0]}, self.rate)
         channels = {"mix": stereo.mean(axis=1), "left": stereo[:, 0],
                     "right": stereo[:, 1], "side": (stereo[:, 0] - stereo[:, 1]) / 2}
         # O downmix padrão inclui o centro. A alternativa frontal permite que
         # a fala traduzida no centro não esconda música e efeitos comuns.
-        if name == "ref":
+        if name == "ref" and self.front:
             front_command = command.copy()
             front_command[front_command.index("-ac"):front_command.index("-ac")] = [
                 "-af", "pan=stereo|c0=c0|c1=c1"]
             try:
-                front = run_cancellable(front_command, capture_output=True, check=True, timeout=90,
-                                        cancel_check=self.cancel_cb,
-                                        creationflags=ffmpeg_tools._creationflags())
+                front = self.run(front_command, capture_output=True, check=True, timeout=90,
+                                 cancel_check=self.cancel_cb,
+                                 creationflags=ffmpeg_tools._creationflags())
                 samples = np.frombuffer(front.stdout, dtype="<f4").reshape(-1, 2)
                 if len(samples) == len(stereo):
                     channels["front"] = samples.mean(axis=1)
             except (subprocess.SubprocessError, ValueError):
                 pass
-        return Clip(lo, channels)
+        return Clip(lo, channels, self.rate)
 
 
 def _sample(clip, name, times):
@@ -261,29 +271,212 @@ def locate(reference, dub, anchor, a, b, radius=12., cancel_cb=None):
     return best
 
 
-def refine(trechos, ops, loader, cancel_cb=None, progress_cb=None):
+def _read_pair(loader, lo, hi, a, b, padding=.4):
+    ref = loader("ref", max(0., lo + min(a, b) - padding), hi + max(a, b) + padding)
+    dub = loader("dub", max(0., lo), hi)
+    return ref, dub
+
+
+def _alignment_vote(ref, dub, start, a, b, tolerance):
+    """Classifica uma janela independente somente se o alinhamento for inequívoco."""
+    center = (a + b) / 2
+    radius = abs(a - b) / 2 + .08
+    pairs = [(name, name) for name in ("mix", "left", "right", "side")
+             if name in ref.channels and name in dub.channels]
+    if "front" in ref.channels and "mix" in dub.channels:
+        pairs.append(("front", "mix"))
+    votes = set()
+    for pair in pairs:
+        reading = match(ref, dub, pair, start, ALIGNMENT_WINDOW, center, radius)
+        if reading is None or reading["score"] < .25:
+            continue
+        level = reading["level"]
+        if abs(level - a) <= tolerance:
+            votes.add(0)
+        elif abs(level - b) <= tolerance:
+            votes.add(1)
+        elif reading["score"] >= .4:
+            return None
+    return votes.pop() if len(votes) == 1 else None
+
+
+def _transition_votes(loader, anchor, a, b, lower, upper, tolerance, cancel_cb):
+    removed = max(0., a - b)
+    before = [anchor - distance for distance in (12., 28., 44.)
+              if anchor - distance >= lower]
+    after = [anchor + removed + distance for distance in (12., 28., 44.)
+             if anchor + removed + distance + ALIGNMENT_WINDOW <= upper]
+    if not before or not after:
+        return before, after, [], []
+    radius = abs(a - b) / 2 + .08
+    start = min(before)
+    end = max(after) + ALIGNMENT_WINDOW + 1. / RATE
+    ref, dub = _read_pair(loader, start, end, a, b, radius)
+    readings = []
+    for side in (before, after):
+        votes = []
+        for time in side:
+            _cancel(cancel_cb)
+            votes.append(_alignment_vote(ref, dub, time, a, b, tolerance))
+        readings.append(votes)
+    left, right = readings
+    return before, after, left, right
+
+
+def supports_transition(loader, anchor, a, b, lower, upper, tolerance, cancel_cb):
+    _, _, left, right = _transition_votes(loader, anchor, a, b, lower, upper, tolerance, cancel_cb)
+    return left.count(0) >= 2 and 1 not in left and right.count(1) >= 2 and 0 not in right
+
+
+def _search_direction(loader, anchor, a, b, lower, upper, tolerance, cancel_cb):
+    before, after, left, right = _transition_votes(loader, anchor, a, b, lower, upper, tolerance, cancel_cb)
+    if left.count(1) >= 2 and 0 not in left and 1 in right and 0 not in right:
+        return -1, min(start for start, vote in zip(before, left) if vote == 1)
+    if right.count(0) >= 2 and 1 not in right and 0 in left and 1 not in left:
+        return 1, max(start for start, vote in zip(after, right) if vote == 0)
+    return 0, None
+
+
+def _find_alignment_bracket(loader, anchor, a, b, lower, upper, tolerance, direction,
+                            last_known, cancel_cb, *, distance=RELOCATION_LIMIT, step_size=RELOCATION_STEP):
+    """Procura dois apoios do nível ausente antes de aceitar uma região candidata."""
+    target = 0 if direction < 0 else 1
+    first_target = None
+    padding = abs(a - b) / 2 + .08
+    for step in range(math.ceil(distance / step_size)):
+        start = anchor + direction * min(distance, step_size * (step + 1))
+        if start < lower or start + ALIGNMENT_WINDOW > upper:
+            break
+        if (start - last_known) * direction < ALIGNMENT_WINDOW:
+            continue
+        _cancel(cancel_cb)
+        ref, dub = _read_pair(loader, start, start + ALIGNMENT_WINDOW + 1. / RATE,
+                              a, b, padding)
+        vote = _alignment_vote(ref, dub, start, a, b, tolerance)
+        if vote == target:
+            if first_target is not None:
+                return sorted((last_known, first_target))
+            first_target = start
+        elif vote == 1 - target:
+            last_known = start
+            first_target = None
+    return None
+
+
+def _relocate(loader, anchor, a, b, lower, upper, tolerance, direction, last_known, cancel_cb,
+              *, distance=RELOCATION_LIMIT, step_size=RELOCATION_STEP):
+    bracket = _find_alignment_bracket(loader, anchor, a, b, lower, upper, tolerance,
+                                      direction, last_known, cancel_cb,
+                                      distance=distance, step_size=step_size)
+    if not bracket or bracket[1] - bracket[0] > 3 * RELOCATION_STEP:
+        return None
+    return _locate_alignment_bracket(loader, bracket, a, b, lower, upper, tolerance, cancel_cb,
+                                     anchor=anchor, direction=direction)
+
+
+def _locate_alignment_bracket(loader, bracket, a, b, lower, upper, tolerance, cancel_cb,
+                              *, anchor=0., direction=0):
+    """Narrow independently supported levels and validate the boundary in PCM."""
+    first, last = bracket
+    removed = max(0., a - b)
+    lo = max(lower, first - 30.)
+    hi = min(upper, last + removed + 30.)
+    ref, dub = _read_pair(loader, lo, hi, a, b, abs(a - b) / 2 + .4)
+    before, after = [first], [last]
+    for start in np.arange(first + ALIGNMENT_WINDOW, last, ALIGNMENT_WINDOW):
+        _cancel(cancel_cb)
+        vote = _alignment_vote(ref, dub, start, a, b, tolerance)
+        if vote == 0 and start + ALIGNMENT_WINDOW <= last:
+            before.append(start)
+        elif vote == 1:
+            after.append(start)
+    if max(before) >= min(after):
+        return None
+    first, last = max(before), min(after)
+    for extra_left, extra_right in ((0., 0.), (12., 0.), (20., 0.), (0., 12.), (12., 12.)):
+        left = max(lower, first - 2. - extra_left)
+        right = min(upper - removed, last + ALIGNMENT_WINDOW + extra_right)
+        result = locate(ref, dub, (left + right) / 2, a, b, (right - left) / 2, cancel_cb)
+        if not result["accepted"]:
+            continue
+        cut = result["dub_time"]
+        if (first - ALIGNMENT_WINDOW <= cut <= last + ALIGNMENT_WINDOW
+                and (not direction or (cut - anchor) * direction > 0)
+                and lower <= cut and max(result["dub_end"], cut + removed) <= upper
+                and all(abs(measured - expected) <= tolerance
+                        for measured, expected in zip(result["levels"], (a, b)))):
+            return result
+    return None
+
+
+def refine(trechos, ops, loader, cancel_cb=None, progress_cb=None, *, dub_duration=math.inf,
+           auxiliary_bracket=None, subtitle_bracket=None):
     revised = [dict(t) for t in trechos]
     for i,(cut,jump) in enumerate(ops):
         _cancel(cancel_cb)
         before,after = revised[i],revised[i+1]
-        if "olho" in after or abs(jump) < .002:
+        if "olho" in after or abs(jump) < .002 or after.get("emenda_recuperada"):
             continue
         a,b = before["nivel"],after["nivel"]
         anchor = after.get("quebra_detectada",cut+a)-a
         result = {"accepted":False,"reason":"unavailable"}
-        for radius in (12.,24.):
+        direction = 0
+        if all(math.isfinite(value) for value in (a, b, anchor)) and abs(b - a) >= .002:
+            lower = ops[i - 1][0] + max(0., -ops[i - 1][1]) if i else 0.
+            if i and before.get("localizacao", {}).get("accepted"):
+                lower = max(lower, before["localizacao"]["dub_time"] + max(0., -ops[i - 1][1]))
+            upper = min(dub_duration, ops[i + 1][0]) if i + 1 < len(ops) else dub_duration
+            tolerance = min(.050, abs(b - a) / 3)
             try:
-                lo,hi = anchor-radius-8.,anchor+radius+abs(jump)+8.
-                ref = loader("ref",max(0.,lo+min(a,b)-.4),hi+max(a,b)+.4)
-                dub = loader("dub",max(0.,lo),hi)
-                result = locate(ref,dub,anchor,a,b,radius,cancel_cb)
+                direction, last_known = _search_direction(loader, anchor, a, b, lower, upper,
+                                                          tolerance, cancel_cb)
             except InterruptedError:
                 raise
-            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
-                result = {"accepted":False,"reason":type(error).__name__}
-                break
-            if result["accepted"]:
-                break
+            except AUDIO_ERRORS:
+                pass
+        if direction:
+            result = {"accepted": False, "reason": "contradicted_alignment"}
+            try:
+                relocated = _relocate(loader, anchor, a, b, lower, upper, tolerance,
+                                      direction, last_known, cancel_cb)
+                if relocated is not None:
+                    result = relocated
+            except InterruptedError:
+                raise
+            except AUDIO_ERRORS:
+                pass
+        else:
+            for radius in (12., 24.):
+                try:
+                    lo, hi = anchor - radius - 8., anchor + radius + abs(jump) + 8.
+                    ref, dub = _read_pair(loader, lo, hi, a, b)
+                    result = locate(ref, dub, anchor, a, b, radius, cancel_cb)
+                except InterruptedError:
+                    raise
+                except AUDIO_ERRORS as error:
+                    result = {"accepted": False, "reason": type(error).__name__}
+                    break
+                if result["accepted"]:
+                    break
+        for bracket_for, source in ((auxiliary_bracket, "auxiliary_candidate"),
+                                    (subtitle_bracket, "subtitle_candidate")):
+            if (result["accepted"] or bracket_for is None
+                    or not all(math.isfinite(value) for value in (a, b, anchor)) or abs(b - a) < .002):
+                continue
+            bracket = bracket_for(lower + a, upper + a, a, b)
+            if bracket is not None:
+                lo, hi = bracket[0] - a, bracket[1] - a
+                if hi - lo <= 48.:
+                    try:
+                        padding = 8. + abs(jump)
+                        ref, dub = _read_pair(loader, lo - padding, hi + padding, a, b)
+                        candidate = locate(ref, dub, (lo + hi) / 2, a, b, max((hi - lo) / 2, 2.), cancel_cb)
+                        if candidate["accepted"] and lo <= candidate["dub_time"] <= hi:
+                            result = dict(candidate, **{source: True})
+                    except InterruptedError:
+                        raise
+                    except AUDIO_ERRORS:
+                        pass
         result["coarse_video"] = after.get("quebra_detectada",cut+a)
         after["localizacao"] = result
         if result["accepted"]:
@@ -301,8 +494,9 @@ def reanchor(segments, operations):
     """
     planned = list(operations)
     for i, (old_cut, jump) in enumerate(operations):
-        result = segments[i + 1].get("localizacao", {})
-        if not result.get("accepted") or "olho" in segments[i + 1]:
+        section = segments[i + 1]
+        result = section.get("localizacao", {})
+        if not result.get("accepted") or "olho" in section or section.get("emenda_recuperada"):
             continue
         cut = result["dub_time"]
         lower = planned[i-1][0] + max(0., -planned[i-1][1]) if i else 0.
@@ -310,6 +504,27 @@ def reanchor(segments, operations):
         if lower <= cut and cut + max(0., -jump) <= upper:
             planned[i] = (cut, jump)
     return planned
+
+
+def estimate_speed_factor(points):
+    """Estima deriva persistente a partir das medições aceitas pelo motor."""
+    if len(points) < 24:
+        return None
+    data = np.asarray(points, dtype=float)
+    span = data[-1, 0] - data[0, 0]
+    if not np.isfinite(data).all() or span < 120 or np.any(np.diff(data[:, 0]) <= 0):
+        return None
+    groups = np.minimum(((data[:, 0] - data[0, 0]) * 8 / span).astype(int), 7)
+    blocks = [data[groups == index] for index in range(8)]
+    if any(len(block) < 3 for block in blocks):
+        return None
+    centers = np.array([np.median(block, axis=0) for block in blocks])
+    slopes = np.diff(centers[:, 1]) / np.diff(centers[:, 0])
+    slope = float(np.median(slopes))
+    if abs(slope) * span < .1 or np.count_nonzero(
+            np.abs(slopes - slope) <= abs(slope) * .35) < 5:
+        return None
+    return 1. - slope if slope < 1. else None
 
 
 def temporal_diagnosis(points, segments):

@@ -1,15 +1,31 @@
 """Alças que redimensionam o conteúdo sem retirar espaço da seção seguinte."""
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QRegion
 from PySide6.QtWidgets import QSplitter, QSplitterHandle
 
 
 class _GrowingSplitterHandle(QSplitterHandle):
+    _MOUSE_GRAB_MARGIN = 4
+
     def __init__(self, orientation, parent):
         super().__init__(orientation, parent)
         self._drag_origin = None
         self._light_theme = False
+        self._wide_mouse_area = False
+
+    def widen_mouse_area(self):
+        self._wide_mouse_area = True
+        self.setAttribute(Qt.WidgetAttribute.WA_MouseNoMask)
+        self.setContentsMargins(0, self._MOUSE_GRAB_MARGIN, 0, self._MOUSE_GRAB_MARGIN)
+
+    def resizeEvent(self, event):
+        if not self._wide_mouse_area:
+            super().resizeEvent(event)
+            return
+        # O splitter inclui as margens na geometria da alça, mas reserva
+        # apenas a altura original no layout. A máscara recorta só a pintura.
+        self.setMask(QRegion(self.contentsRect()))
 
     def set_light_theme(self, enabled):
         self._light_theme = bool(enabled)
@@ -57,20 +73,32 @@ class _GrowingSplitterHandle(QSplitterHandle):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._drag_origin is not None:
-            self._drag_origin = None
+            self._finish_drag()
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if (event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.Hide)
+                and getattr(self, "_drag_origin", None) is not None):
+            self._finish_drag()
+        return super().event(event)
+
+    def _finish_drag(self):
+        self._drag_origin = None
+        self.splitter().sectionDragFinished.emit()
 
 
 class GrowingSplitter(QSplitter):
     """Splitter vertical cuja altura acompanha a soma das alturas solicitadas."""
 
     sectionHeightRequested = Signal(int, int)
+    sectionDragFinished = Signal()
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Vertical, parent)
         self._requested_sizes = None
+        self._natural_maximum_height = self.maximumHeight()
         self._setting_sizes = False
         self.setChildrenCollapsible(False)
 
@@ -122,3 +150,8 @@ class GrowingSplitter(QSplitter):
             super().setSizes(heights)
         finally:
             self._setting_sizes = False
+
+    def release_requested_height(self):
+        self._requested_sizes = None
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(self._natural_maximum_height)

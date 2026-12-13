@@ -224,6 +224,42 @@ class SubtitleSyncEngine:
                 continue
         raise UnicodeDecodeError("subtitle", raw, 0, len(raw), "Codificação não suportada")
 
+    @classmethod
+    def timing_intervals(cls, path: str, check_cancelled):
+        """Lê tempos textuais com os mesmos analisadores usados na exportação."""
+        suffix = Path(path).suffix.lower()
+        text, _ = cls._read_text(path)
+        if suffix in (".srt", ".vtt"):
+            pattern, parser = (_SRT_TIMING, cls._parse_srt) if suffix == ".srt" else (_VTT_TIMING, cls._parse_vtt)
+            for line in text.splitlines():
+                check_cancelled()
+                match = pattern.match(line)
+                if match:
+                    try:
+                        yield parser(match["start"]) / 1000, parser(match["end"]) / 1000
+                    except ValueError:
+                        continue
+            return
+        in_events = False
+        fields = ("layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text")
+        for line in text.splitlines():
+            check_cancelled()
+            if _ASS_SECTION_END.match(line):
+                in_events = bool(_ASS_SECTION.match(line))
+            if not in_events:
+                continue
+            format_match = _ASS_FORMAT.match(line)
+            if format_match:
+                fields = tuple(field.strip().lower() for field in format_match["fields"].split(","))
+            event = _ASS_EVENT.match(line)
+            if event and event["prefix"].lstrip().lower().startswith("dialogue"):
+                values = event["body"].split(",", len(fields) - 1)
+                try:
+                    yield (cls._parse_ass(values[fields.index("start")].strip()) / 1000,
+                           cls._parse_ass(values[fields.index("end")].strip()) / 1000)
+                except (IndexError, ValueError):
+                    continue
+
     @staticmethod
     def _split_ending(line: str) -> tuple[str, str]:
         if line.endswith("\r\n"):

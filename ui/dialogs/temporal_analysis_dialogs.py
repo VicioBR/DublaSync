@@ -2,8 +2,8 @@
 
 import math
 import re
-from html import escape
 
+from shiboken6 import isValid
 from PySide6.QtCore import QEvent, QLocale, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QPalette
 from PySide6.QtWidgets import (
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ui.dialogs.analysis_message import analysis_message_box
 from ui.styles import (
     obter_estilo_botoes_global,
     obter_paleta_destaque_correcao,
@@ -21,9 +22,11 @@ from ui.widgets.activity_scroll_area import ActivityScrollArea
 from ui.widgets.responsive_button_layout import ResponsiveButtonLayout
 from ui.widgets.window_layout import (
     HorizontalControlsScrollArea, configure_analysis_window, ensure_analysis_taskbar_entry,
-    install_half_screen_resize, place_analysis_side_by_side, unify_analysis_horizontal_scroll,
+    install_half_screen_resize, place_analysis_centered, set_analysis_window_title,
+    unify_analysis_horizontal_scroll,
 )
 from ui.widgets.temporal_analysis_panel import TemporalAnalysisPanel
+from ui.widgets.theme_chevron_button import ThemeChevronPushButton
 from utils.core_logic import format_time
 from utils.number_format import format_milliseconds, parse_localized_number
 from utils.audio_sync_texts import _as_tr
@@ -477,9 +480,21 @@ class _EditableValueCursorFilter(QObject):
         table.setMouseTracking(True)
         self.viewport.setCursor(Qt.CursorShape.ArrowCursor)
         table.model().dataChanged.connect(self._refresh_cursor)
+        self._global_filter_active = False
+        table.installEventFilter(self)
+        self._set_global_filter(table.isVisible())
+
+    def _set_global_filter(self, enabled):
+        if self._global_filter_active == enabled:
+            return
         app = QApplication.instance()
-        app.installEventFilter(self)
-        table.destroyed.connect(lambda: app.removeEventFilter(self))
+        if app is None or not isValid(app):
+            return
+        self._global_filter_active = enabled
+        if enabled:
+            app.installEventFilter(self)
+        else:
+            app.removeEventFilter(self)
 
     def _set_cursor(self, shape):
         viewport = self.viewport
@@ -497,6 +512,8 @@ class _EditableValueCursorFilter(QObject):
 
     def _refresh_cursor(self, *args):
         viewport = self.viewport
+        if not isValid(self.table) or not isValid(viewport) or not self.table.isVisible():
+            return
         position = viewport.mapFromGlobal(QCursor.pos())
         shape = (self._cursor_at(position)
                  if viewport.underMouse() and viewport.childAt(position) is None
@@ -504,6 +521,15 @@ class _EditableValueCursorFilter(QObject):
         self._set_cursor(shape)
 
     def eventFilter(self, watched, event):
+        if (not isinstance(watched, QObject) or not isValid(watched)
+                or not isValid(self.table) or not isValid(self.viewport)):
+            return False
+        if watched is self.table:
+            if event.type() == QEvent.Type.Show:
+                self._set_global_filter(True)
+            elif event.type() == QEvent.Type.Hide:
+                self._set_global_filter(False)
+                self._set_cursor(Qt.CursorShape.ArrowCursor)
         if event.type() not in (QEvent.Type.Enter, QEvent.Type.MouseMove,
                                 QEvent.Type.Leave, QEvent.Type.Hide,
                                 QEvent.Type.EnabledChange):
@@ -523,6 +549,7 @@ class _EditableValueCursorFilter(QObject):
 
 
 class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
+    HELP_ENGINE = "temporal"
     COLUMN_SETTINGS_KEY = "segmented_preview/table_columns/temporal_selection"
 
     correctionsConfirmed = Signal()
@@ -530,7 +557,8 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
     def __init__(self, transitions: list, dubbed_dur: float = 0.0, parent=None,
                  is_dark: bool = True, allow_manual_jump: bool = False,
                  refine_callback=None, to_audio_cut=None, validate_cut=None,
-                 guide_dur: float = 0.0, validate_jumps=None, embedded: bool = False):
+                 guide_dur: float = 0.0, validate_jumps=None, embedded: bool = False,
+                 reference_path=None):
         super().__init__(parent)
         self.setProperty("analysisScrollbars", True)
         self._embedded = bool(embedded)
@@ -545,14 +573,15 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self._sync_cancel_button = None
         self._review_enabled = bool(transitions)
         self._is_dark = bool(is_dark)
-        self.setWindowTitle(_tr_temporal("temporal_sel_titulo", "Selecionar pontos de correção"))
+        self._title_reference_path = reference_path
+        self._refresh_analysis_title()
         self.resize(560, 400)
         self._dubbed_dur = float(dubbed_dur or 0.0)
         self._guide_dur = float(guide_dur or 0.0)
         self._to_audio_cut = to_audio_cut
         self._validate_cut = validate_cut
         self._original_video_times = [float(t.get("time", 0.0)) for t in transitions]
-        self._allow_manual_jump = bool(allow_manual_jump and transitions)
+        self._allow_manual_jump = bool(allow_manual_jump)
         # Guarda o atraso total após o ponto, para preservar ajustes posteriores.
         self._jump_drafts = {}
         self._validate_jumps = validate_jumps
@@ -597,6 +626,9 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         layout.addWidget(lbl_dica)
         has_preview = callable(refine_callback)
         self.table = QTableWidget(len(transitions), 6 if has_preview else 5)
+        header_class = getattr(self, "TABLE_HEADER_CLASS", None)
+        if header_class is not None:
+            self.table.setHorizontalHeader(header_class(Qt.Orientation.Horizontal, self.table))
         self.table.setProperty("correctionColumn", 3)
         self._value_cursor_filter = _EditableValueCursorFilter(self.table)
         self._checkbox_delegate = _CheckableTableCellDelegate(self.table)
@@ -683,7 +715,7 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self.btn_toggle_all = QPushButton()
         btn_restore = QPushButton(_tr_temporal("temporal_sel_restaurar", "Restaurar Tempos"))
         btn_cancel = QPushButton(tr("btn_cancelar"))
-        btn_ok = QPushButton("OK")
+        btn_ok = ThemeChevronPushButton("OK")
         self.btn_restore = btn_restore
         self.btn_cancel = btn_cancel
         self.btn_ok = btn_ok
@@ -692,7 +724,7 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self.selection_buttons = btn_layout
         self.btn_toggle_all.clicked.connect(self._alternar_marcacao)
         btn_restore.clicked.connect(self._restore_times)
-        btn_cancel.clicked.connect(self.reject)
+        btn_cancel.clicked.connect(self._request_review_close)
         btn_ok.clicked.connect(self.accept)
         btn_layout.addWidget(btn_restore)
         btn_layout.addWidget(self.btn_toggle_all)
@@ -721,8 +753,23 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         for button in (self.btn_restore, self.btn_toggle_all, self.btn_ok):
             button.setEnabled(self._review_enabled)
         self._init_review_actions()
+        from ui.dialogs.analysis_help import AnalysisHelp
+        self._analysis_help = AnalysisHelp(self, self.HELP_ENGINE, self._review_shortcuts)
+        self._analysis_help.table = self.table
+        for widget, topic in ((self.btn_review_undo, "history.undo"),
+                              (self.btn_review_redo, "history.redo"),
+                              (self.btn_restore, "history.restore"),
+                              (self.btn_toggle_all, "checkpoints.enabled"),
+                              (self.btn_ok, "output.review")):
+            self._analysis_help.associate(widget, topic)
         if not self._embedded:
             install_half_screen_resize(self)
+
+    def _analysis_title_label(self):
+        return _tr_temporal("temporal_sel_titulo", "Selecionar pontos de correção")
+
+    def _refresh_analysis_title(self):
+        set_analysis_window_title(self, self._analysis_title_label(), self._title_reference_path)
 
     def _ensure_taskbar_entry(self):
         ensure_analysis_taskbar_entry(self)
@@ -731,8 +778,8 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self._ensure_taskbar_entry()
         super().showEvent(event)
         if (not self._embedded and not event.spontaneous()
-                and not getattr(self, "_opening_layout_prepared", False)):
-            place_analysis_side_by_side(self)
+                and not getattr(self, "_analysis_positioned", False)):
+            self._analysis_positioned = place_analysis_centered(self)
 
     def _update_table_height(self, *args):
         height = (self.table.horizontalHeader().height()
@@ -748,13 +795,17 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
 
     def _create_analysis_panel(self, result):
         self.analysis_panel = TemporalAnalysisPanel(result, self, self._is_dark)
+        self._analysis_help.associate(self.analysis_panel, "results.temporal")
+        self._analysis_help.associate(self.analysis_panel.btn_chart, "results.temporal")
         self.lbl_operation_status = QLabel()
         self.lbl_operation_status.setWordWrap(True)
         self.lbl_operation_status.hide()
         footer_layout = self.footer_scroll.parentWidget().layout()
         footer_layout.insertWidget(footer_layout.indexOf(self.footer_scroll), self.lbl_operation_status)
-        if result.get("ok", False) and not result.get("transitions", []):
-            self.set_status(_tr_temporal("temporal3_nada", "Nenhuma assincronia no meio do vídeo. ✔"))
+        if result.get("alignment_inconclusive", False):
+            self.set_status(tr("analysis_inconclusive_title"))
+        elif result.get("ok", False) and not result.get("transitions", []):
+            self.set_status(_tr_temporal("temporal3_nada", "Nenhuma quebra de sincronia detectada. ✔"))
         return self.analysis_panel
 
     def attach_analysis(self, result):
@@ -778,16 +829,58 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self.workspace_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.workspace_scroll.setWidget(content)
         layout.insertWidget(0, self.workspace_scroll, 1)
-        self.btn_help = QPushButton(preview_text("help"))
-        self.btn_help.clicked.connect(self._show_help)
-        self.selection_buttons.insertWidget(0, self.btn_help)
+        self._install_project_menu()
         self.btn_ok.setText(preview_text("confirm_points"))
         unify_analysis_horizontal_scroll(self)
         self.resize(max(750, self.width()), 620)
 
-    def _show_help(self):
-        QMessageBox.information(self, preview_text("help"),
-                                self._help_text())
+    def _install_project_menu(self):
+        self.btn_project = ThemeChevronPushButton("", self)
+        self.btn_project.setObjectName("analysisProjectButton")
+        self.btn_project.setAutoDefault(False)
+        menu = QMenu(self.btn_project)
+        self.action_export_project = menu.addAction("")
+        self.action_import_project = menu.addAction("")
+        self.btn_project.setMenu(menu)
+        self.btn_project.setEnabled(False)
+        self._retranslate_project_menu()
+        self._analysis_help.associate(self.btn_project, "projects")
+        self.selection_buttons.insertWidget(0, self.btn_project)
+
+    def bind_project_actions(self, export, open_project):
+        self._export_review_project = export
+        self.action_export_project.triggered.connect(self.export_review_project)
+        self.action_import_project.triggered.connect(open_project)
+        self.btn_project.setProperty("projectActionsBound", True)
+        self.btn_project.setEnabled(not self._review_running)
+
+    def can_export_review_project(self):
+        return callable(getattr(self, "_export_review_project", None)) and not self._review_running
+
+    def export_review_project(self):
+        if not self.can_export_review_project():
+            return False
+        return self._export_review_project() is True
+
+    def _request_review_close(self):
+        from ui.dialogs.analysis_close import request_analysis_close
+        request_analysis_close(self.window() if self._embedded else self, self)
+
+    def closeEvent(self, event):
+        if not self._embedded:
+            from ui.dialogs.analysis_close import confirm_analysis_close
+            if not confirm_analysis_close(self, self):
+                event.ignore()
+                return
+        super().closeEvent(event)
+
+    def _retranslate_project_menu(self):
+        from utils.analysis_project_texts import analysis_project_text
+
+        if hasattr(self, "btn_project"):
+            self.btn_project.setText(analysis_project_text("button"))
+            self.action_export_project.setText(analysis_project_text("export"))
+            self.action_import_project.setText(analysis_project_text("import"))
 
     def configure_sync_menu(self, has_video, cancel_callback):
         self._sync_has_video = bool(has_video)
@@ -810,8 +903,13 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self.hint_label.setText(self.hint_label.text() + "\n" + preview_text("synchronize_tip"))
         self.retranslate_sync_menu()
         self.set_running(False)
+        from ui.dialogs.analysis_shortcuts import install_sync_shortcuts
+        install_sync_shortcuts(self, self.action_sync_video, self.action_sync_audio,
+                               self._sync_cancel_button)
 
     def retranslate_sync_menu(self):
+        self._refresh_analysis_title()
+        self._retranslate_project_menu()
         if self.sync_menu is None:
             return
         self.btn_ok.setText(preview_text("synchronize"))
@@ -828,20 +926,14 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self.sync_audio_only = audio_only
         self.accept()
 
-    def _help_text(self):
-        sections = ["<p>" + escape(label.text()).replace("\n", "<br>") + "</p>"
-                    for label in (self.explanation_label, self.hint_label) if label.text()]
-        if self.analysis_panel is not None:
-            sections.append(self.analysis_panel.help_text())
-        return "".join(sections)
-
-
     def set_status(self, text):
         self.lbl_operation_status.setText(text)
         self.lbl_operation_status.setVisible(bool(text))
 
     def set_running(self, running):
         self._review_running = bool(running)
+        if hasattr(self, "btn_project"):
+            self.btn_project.setEnabled(not running and bool(self.btn_project.property("projectActionsBound")))
         self._update_review_actions()
         self.table.setEnabled(not running and self._review_enabled)
         for name in ("btn_restore", "btn_restore_point", "btn_toggle_all", "btn_ok"):
@@ -883,6 +975,8 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
             return
         self._formatting = True
         try:
+            selected = self._selected_jump_rows()
+            initial_row = min(selected) if selected and getattr(self, "_initial_sync", None) else None
             for row in range(self.table.rowCount()):
                 guide_item = self.table.item(row, 2)
                 audio_item = self.table.item(row, 1)
@@ -890,7 +984,13 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                 if (text == format_time(self._original_video_times[row])[:12]
                         and row not in self._video_refined_times and not self._jump_drafts):
                     self._video_refined_cuts.pop(row, None)
-                    audio_item.setText(format_time(self._original_audio_cuts[row])[:12])
+                    cut = self._original_audio_cuts[row]
+                    if row == initial_row:
+                        try:
+                            cut = self._reference_audio_cut(row, self._original_video_times[row])
+                        except (ValueError, TypeError, IndexError):
+                            pass
+                    audio_item.setText(format_time(cut)[:12])
                     continue
                 video_time = self._video_refined_times.get(row, _parse_time_text(text))
                 if video_time is None:
@@ -899,11 +999,7 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                     continue
                 self._video_refined_times[row] = video_time
                 try:
-                    if callable(self._to_audio_cut):
-                        cut = float(self._to_audio_cut(self, row, video_time))
-                    else:
-                        base = self._original_video_times[row] - self._original_audio_cuts[row]
-                        cut = video_time - base
+                    cut = self._reference_audio_cut(row, video_time)
                 except (ValueError, TypeError, IndexError):
                     self._video_refined_cuts.pop(row, None)
                     audio_item.setText("")
@@ -912,6 +1008,14 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                 audio_item.setText(format_time(cut)[:12])
         finally:
             self._formatting = False
+
+    def _reference_audio_cut(self, row, video_time):
+        if callable(self._to_audio_cut):
+            cut = float(self._to_audio_cut(self, row, video_time))
+        else:
+            base = self._original_video_times[row] - self._original_audio_cuts[row]
+            cut = video_time - base
+        return 0.0 if row in getattr(self, "_manual_break_rows", ()) and abs(cut) < 1e-9 else cut
 
     def get_point_selection(self, row: int) -> dict:
         """Lê uma linha inclusive quando ela ainda não está marcada."""
@@ -932,15 +1036,18 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         return {row for row in range(self.table.rowCount())
                 if self.table.item(row, 0).checkState() == Qt.CheckState.Checked}
 
-    def _effective_jumps(self, rows):
+    def _effective_jumps(self, rows, *, drafts=None, original_jumps=None):
         """Recalcula saltos preservando também os atrasos finais manuais."""
         if not self._allow_manual_jump:
             return {row: self._original_jumps[row] for row in rows}
-        original_level = level = 0.0
+        original_level = 0.
+        level = self._initial_sync[1] if getattr(self, "_initial_sync", None) else 0.
         jumps = {}
+        drafts = self._jump_drafts if drafts is None else drafts
+        original_jumps = self._original_jumps if original_jumps is None else original_jumps
         for row in sorted(rows):
-            original_level += self._original_jumps[row]
-            target_level = self._jump_drafts.get(row, original_level)
+            original_level += original_jumps[row]
+            target_level = drafts.get(row, original_level)
             jump = target_level - level
             if abs(jump) < 1e-9:
                 jump = 0.0
@@ -958,7 +1065,7 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self._formatting = True
         try:
             for row in range(self.table.rowCount()):
-                jump = jumps.get(row, self._original_jumps[row])
+                jump = jumps.get(row, self._opening_jump(row))
                 item = self.table.item(row, 3)
                 flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                 if row in selected:
@@ -967,7 +1074,9 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                 item.setText(f"{format_milliseconds(jump * 1000, always_sign=True)} ms")
                 self._check_item_color(item)
                 loop = self.table.item(row, 4)
-                if jump > 0:
+                cut = self._video_refined_cuts.get(row, self._original_audio_cuts[row])
+                loop_available = jump > 0 and not (row in getattr(self, "_manual_break_rows", ()) and cut <= 0)
+                if loop_available:
                     loop.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
                     loop.setText("")
                 else:
@@ -975,12 +1084,26 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                     loop.setFlags(Qt.ItemFlag.NoItemFlags)
                     loop.setText("-")
                 loop.setToolTip(_tr_temporal(
-                    "temporal_sel_loop_tooltip" if jump > 0 else "temporal_sel_loop_indisponivel",
+                    "temporal_sel_loop_tooltip" if loop_available else "temporal_sel_loop_indisponivel",
                     "Loop só pode ser usado quando a correção adiciona tempo ao áudio."))
         finally:
             self._formatting = formatting
 
-    def _edit_jump(self, item):
+    def _jump_drafts_for_value(self, row, value, jumps):
+        if value is None or not math.isfinite(value) or 1e-9 < abs(value) < 0.001 - 1e-9:
+            raise ValueError(preview_text("jump_invalid"))
+        drafts = dict(self._jump_drafts)
+        if abs(value - jumps[row]) < 1e-9:
+            return drafts
+        drafts.pop(row, None)
+        if abs(value - self._effective_jumps(jumps, drafts=drafts)[row]) > 1e-9:
+            before = sum(jump for point, jump in jumps.items() if point < row)
+            if getattr(self, "_initial_sync", None):
+                before += self._initial_sync[1]
+            drafts[row] = before + value
+        return drafts
+
+    def _edit_jump(self, item, *, exact_value=None):
         row = item.row()
         previous = dict(self._jump_drafts)
         previous_cuts = dict(self._video_refined_cuts)
@@ -992,19 +1115,16 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                 raise ValueError(preview_text("jump_invalid"))
             jumps = self._effective_jumps(selected)
             current = jumps[row]
-            before = sum(jump for point, jump in jumps.items() if point < row)
             displayed = f"{format_milliseconds(current * 1000, always_sign=True)} ms"
-            value = current if item.text().strip() == displayed else _parse_jump_text(item.text())
+            value = exact_value
+            if value is None:
+                value = current if item.text().strip() == displayed else _parse_jump_text(item.text())
             if value is None or not math.isfinite(value):
                 raise ValueError(preview_text("jump_invalid"))
             if abs(value - current) < 1e-9:
                 self._refresh_jump_cells()
                 return
-            if 1e-9 < abs(value) < 0.01:
-                raise ValueError(preview_text("jump_invalid"))
-            self._jump_drafts.pop(row, None)
-            if abs(value - self._effective_jumps(selected)[row]) > 1e-9:
-                self._jump_drafts[row] = before + value
+            self._jump_drafts = self._jump_drafts_for_value(row, value, jumps)
             self._refresh_jump_cells()
             self._refresh_video_cuts()
             error = self._jump_plan_error()
@@ -1026,7 +1146,7 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
 
     def _jump_plan_error(self):
         if self._jump_drafts and any(
-                not math.isfinite(jump) or 1e-9 < abs(jump) < 0.01
+                not math.isfinite(jump) or 1e-9 < abs(jump) < 0.001 - 1e-9
                 for jump in self._effective_jumps(self._selected_jump_rows()).values()):
             return preview_text("jump_invalid")
         if callable(self._validate_jumps):
@@ -1035,6 +1155,13 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
             except (ValueError, TypeError, IndexError) as error:
                 return str(error)
         return None
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and not self._embedded:
+            from ui.dialogs.analysis_close import confirm_analysis_escape
+            confirm_analysis_escape(self, self, event)
+            return
+        super().keyPressEvent(event)
 
     def done(self, result):
         if result == QDialog.DialogCode.Accepted and self.analysis_panel is not None:
@@ -1103,10 +1230,10 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
             return
         if item.column() == 3:
             selected = self._selected_jump_rows()
-            value = self._effective_jumps(selected).get(row, self._original_jumps[row])
+            value = self._effective_jumps(selected).get(row, self._opening_jump(row))
             previous_edits = sorted(point for point in self._jump_drafts if point < row and point in selected)
             self._style_correction(
-                item, value, self._original_jumps[row], manual=row in self._jump_drafts,
+                item, value, self._opening_jump(row), manual=row in self._jump_drafts,
                 source=previous_edits[-1] + 1 if previous_edits else None,
                 hint=preview_text("jump_edit_tip") if self._allow_manual_jump else
                      preview_text("correction_column_tip"))
@@ -1134,9 +1261,13 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
             elif self._allow_manual_jump:
                 item.setToolTip(preview_text("jump_edit_tip"))
 
+    def _opening_jump(self, row):
+        return self._original_jumps[row]
+
     def _style_correction(self, item, value, opening, *, manual=False, source=None, hint=""):
-        """Apresentação apenas: destaca edições e compensações pelo mesmo critério."""
-        changed = abs(value - opening) > 1e-9
+        """Destaca diferenças visíveis na correção ou no deslocamento em ms."""
+        changed = (round((value - opening) * 1000) != 0
+                   or round(value * 1000) != round(opening * 1000))
         palette = obter_paleta_destaque_correcao(self._is_dark)
         item.setBackground(QBrush(QColor(palette["background"])) if changed else QBrush())
         item.setForeground(QBrush(QColor(palette["foreground"])) if changed else self._default_fg)
@@ -1236,7 +1367,7 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         self._record_review_state()
 
     def _avisar(self, texto: str):
-        msg = QMessageBox(self)
+        msg = analysis_message_box(self, self.window())
         msg.setIcon(QMessageBox.Icon.Warning)
         msg.setWindowTitle(tr("popup_aviso"))
         msg.setText(texto)
@@ -1251,11 +1382,9 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
         if error:
             self._avisar(error)
             return
-        checked_rows = []
-        for row in range(self.table.rowCount()):
-            chk = self.table.item(row, 0)
-            if chk and chk.checkState() == Qt.CheckState.Checked:
-                checked_rows.append(row)
+        manual_rows = getattr(self, "_manual_break_rows", ())
+        checked_rows = [row for row, jump in sorted(self._effective_jumps(self._selected_jump_rows()).items())
+                        if row not in manual_rows or jump != 0.]
         prev_t = None
         for row in checked_rows:
             guide_item = self.table.item(row, 2)
@@ -1279,19 +1408,22 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                 ).format(n=row + 1, v=texto))
                 return
             audio_cut = self._video_refined_cuts.get(row, t)
-            if self._dubbed_dur > 0 and not 0.0 <= audio_cut <= self._dubbed_dur:
+            manual = row in getattr(self, "_manual_break_rows", ())
+            initial_break = manual and audio_cut <= 0
+            if self._dubbed_dur > 0 and (audio_cut > self._dubbed_dur or audio_cut < 0 and not manual):
                 self._avisar(_tr_temporal(
                     "temporal_sel_erro_limite",
                     "O tempo da linha {n} está fora da duração do arquivo ({v})."
                 ).format(n=row + 1, v=format_time(self._dubbed_dur)[:12]))
                 return
-            if prev_t is not None and t <= prev_t + 1.0:
+            if prev_t is not None and not initial_break and t <= prev_t + 1.0:
                 self._avisar(_tr_temporal(
                     "temporal_sel_erro_ordem",
                     "Os tempos marcados devem estar em ordem crescente e com pelo menos 1s de distância (linha {n})."
                 ).format(n=row + 1))
                 return
-            prev_t = t
+            if not initial_break:
+                prev_t = t
             if row in self._video_refined_cuts and callable(self._validate_cut):
                 try:
                     error = self._validate_cut(self, row, self._video_refined_cuts[row])

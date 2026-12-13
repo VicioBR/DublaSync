@@ -10,9 +10,11 @@ from PySide6.QtCore import QThread, Signal
 from utils.translations import tr
 from utils.audio_encoding import encoder_options, output_params
 from utils.process_control import process_creationflags, run_cancellable, terminate_process_async
+from utils.export_errors import export_disk_full
 from utils.media_commands import build_audio_concat_command, write_concat_list
-from utils.output_files import commit_output_file, remove_output_file, working_output_path
+from utils.output_files import commit_output_file, remove_output_file, validate_media_output, working_output_path
 from workers.audio_sync_worker import AudioSyncCancelled
+from utils.crash_journal import diagnostic_worker
 class TemporalHybridCorrectionWorker(QThread):
     """Aplica quebras pontuais sem recodificar a dublagem inteira.
 
@@ -24,6 +26,8 @@ class TemporalHybridCorrectionWorker(QThread):
     progress = Signal(str, float)
     finished = Signal(str)
     error = Signal(str)
+    diagnostic = Signal(str)
+    export_audio_only = True
 
     WINDOW_RADIUS = 1.5
     MIN_CHUNK_DURATION = 0.015
@@ -82,6 +86,11 @@ class TemporalHybridCorrectionWorker(QThread):
             self.process = None
         self._check_cancelled()
         if process is None or process.returncode != 0:
+            target = cmd[-1]
+            disk_full = export_disk_full(
+                path=target, temporary=os.fspath(target) != os.fspath(self.output_path), process=process, ffmpeg=True)
+            if disk_full is not None:
+                raise disk_full
             detail = (output or "").strip()[-2000:]
             raise RuntimeError(detail or tr("hybrid_process_error"))
 
@@ -242,7 +251,9 @@ class TemporalHybridCorrectionWorker(QThread):
                 "-c:a", "copy", self.output_path,
             ], tr("hybrid_progress_remux"), 99.0)
 
+    @diagnostic_worker("correction.temporal")
     def run(self):
+        preparing_temporary, directory = False, None
         try:
             source_start = abs(self.first_offset) if self.first_offset < 0 else 0.0
             if source_start >= self.audio_duration - self.MIN_CHUNK_DURATION:
@@ -252,6 +263,7 @@ class TemporalHybridCorrectionWorker(QThread):
             total_steps = 2 * len(operations) + 3
             step = 0
 
+            preparing_temporary = True
             with tempfile.TemporaryDirectory(prefix="dublasync_temporal_") as directory:
                 pieces = []
                 number = 0
@@ -289,18 +301,31 @@ class TemporalHybridCorrectionWorker(QThread):
                     pieces.append(copied)
                 if not pieces:
                     raise RuntimeError(tr("hybrid_no_audio_generated"))
+                preparing_temporary = False
                 self._concatenate(pieces, directory, 99.0)
 
             self.progress.emit(tr("hybrid_progress_done"), 100.0)
+            validate_media_output(self.output_path, tr("hybrid_output_invalid"),
+                                  required_streams={"audio": 1}, cancel_check=lambda: self._cancelled)
+            self._check_cancelled()
             commit_output_file(self.output_path, self.final_output_path,
-                               tr("hybrid_output_invalid"))
+                               tr("hybrid_output_invalid"), protected_sources=[self.input_path])
             self.finished.emit(self.final_output_path)
         except AudioSyncCancelled:
             remove_output_file(self.output_path)
             self.error.emit(tr("op_cancelada_usuario"))
         except Exception as e:
             remove_output_file(self.output_path)
-            self.error.emit(str(e))
+            if self._cancelled:
+                self.error.emit(tr("op_cancelada_usuario"))
+                return
+            disk_full = export_disk_full(e, path=directory if preparing_temporary else self.final_output_path,
+                                         temporary=preparing_temporary)
+            if disk_full is not None:
+                self.diagnostic.emit(f"[TEMPORAL] Falha de armazenamento - {disk_full}")
+                self.error.emit(disk_full.notice(audio_only=self.export_audio_only))
+            else:
+                self.error.emit(str(e))
 
 
 # ====================== DIÁLOGOS ======================

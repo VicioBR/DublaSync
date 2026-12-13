@@ -6,7 +6,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Callable
 
-from PySide6.QtCore import QObject, QUrl
+from PySide6.QtCore import QObject, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMessageBox
 
@@ -19,6 +19,7 @@ from utils.output_directory import (
 )
 from utils.translations import tr
 from utils.qt_worker_lifecycle import retire_worker
+from utils.output_files import safe_output_destination
 
 
 class ExtractionController(QObject):
@@ -45,13 +46,16 @@ class ExtractionController(QObject):
         worker = ExtractionInspectionWorker(paths)
         self._inspection_workers.append(worker)
         worker.inspected_batch.connect(self.tab.add_inspections)
-        worker.finished_all.connect(lambda current=worker: self._finish_inspection(current))
+        worker.finished.connect(self._finish_inspection, Qt.ConnectionType.QueuedConnection)
         worker.start()
 
-    def _finish_inspection(self, worker: ExtractionInspectionWorker) -> None:
-        if worker in self._inspection_workers:
-            self._inspection_workers.remove(worker)
-        worker.deleteLater()
+    @Slot()
+    def _finish_inspection(self) -> None:
+        worker = self.sender()
+        if worker not in self._inspection_workers:
+            return
+        self._inspection_workers.remove(worker)
+        retire_worker(worker, retained_workers=self._retiring_workers)
         self.tab.set_progress("", 0)
 
     def extract(self, items: list, destination: str) -> None:
@@ -68,7 +72,7 @@ class ExtractionController(QObject):
         self._started_at = monotonic()
         self.tab.set_processing(True)
         self.tab.set_progress(tr("extract_started"), 0)
-        self.view.log_message(f"[EXTRAIR] {tr('extract_started')}")
+        self.view.log_message(tr("extract_log_prefix") + " " + tr("extract_started"))
         worker = ExtractionWorker(items, destination, output_paths)
         self._worker = worker
         worker.progress.connect(self.tab.set_progress)
@@ -92,17 +96,23 @@ class ExtractionController(QObject):
         """Confirma colisões antes de iniciar a thread de extração."""
         outputs: list[str] = []
         reserved: set[str] = set()
+        sources = [item.source_path for item in items]
         for item in items:
             directory = Path(destination) if destination else sync_output_directory_for(item.source_path)
             if not directory.is_dir() or not os.access(directory, os.W_OK):
                 raise OSError(tr("extract_directory_write_error").format(value0=directory))
             desired = directory / output_filename(item)
+            protected = safe_output_destination(desired, sources)
+            if protected != desired:
+                self.view.log_message(tr("output_source_protected").format(path=protected))
+                desired = protected
             if self._path_key(desired) in reserved:
                 selected = str(self._next_available_path(desired, reserved))
             else:
                 selected = self._resolve_output_path(str(desired))
             if selected is None:
                 return None
+            selected = str(safe_output_destination(selected, sources))
             if self._path_key(selected) in reserved:
                 selected = str(self._next_available_path(Path(selected), reserved))
             outputs.append(selected)
@@ -139,6 +149,16 @@ class ExtractionController(QObject):
         if self._worker:
             self._worker.cancel()
 
+    def cancel_for_shutdown(self) -> None:
+        self.cancel()
+        self._retire_worker()
+        workers, self._inspection_workers = self._inspection_workers, []
+        for worker in workers:
+            retire_worker(worker, cancel=True, retained_workers=self._retiring_workers)
+
+    def shutdown_pending(self) -> bool:
+        return bool(self._retiring_workers)
+
     def open_output_folder(self, source_path: str, *, is_output: bool = False) -> None:
         try:
             if is_output:
@@ -169,7 +189,7 @@ class ExtractionController(QObject):
             count=len(paths), time=elapsed
         )
         self.tab.set_progress(summary, 100)
-        self.view.log_message("[EXTRAIR] " + summary)
+        self.view.log_message(tr("extract_log_prefix") + " " + summary)
         self._show_completion_message(paths)
 
     def _show_completion_message(self, paths: list[str]) -> None:
@@ -181,7 +201,7 @@ class ExtractionController(QObject):
         open_folder = message.addButton(
             tr("output_folder_open"), QMessageBox.ButtonRole.AcceptRole
         )
-        ok = message.addButton("OK", QMessageBox.ButtonRole.RejectRole)
+        ok = message.addButton(tr("qt_ok"), QMessageBox.ButtonRole.RejectRole)
         message.setDefaultButton(ok)
         message.exec()
         if message.clickedButton() == open_folder and paths:
@@ -193,14 +213,20 @@ class ExtractionController(QObject):
         self._retire_worker(worker)
         self.tab.set_processing(False)
         self._started_at = None
+        published = list(getattr(worker, "published_paths", ()))
+        partial = tr("extract_partial_result").format(count=len(published)) if published else ""
+        if partial:
+            self.view.log_message(tr("extract_log_prefix") + " " + partial)
         if "cancelad" in error.lower() or "canceled" in error.lower():
             message = tr("extract_cancelled")
+            if partial:
+                message += " " + partial
             self.tab.set_progress(message, self.tab.progress_bar.value())
-            self.view.log_message("[EXTRAIR] " + message)
+            self.view.log_message(tr("extract_log_prefix") + " " + message)
             return
-        self._show_friendly_failure(error)
+        self._show_friendly_failure(error, partial=partial)
 
-    def _show_friendly_failure(self, technical_error: str, preparation: bool = False) -> None:
+    def _show_friendly_failure(self, technical_error: str, preparation: bool = False, partial: str = "") -> None:
         """Oculta detalhes técnicos da janela, mantendo-os disponíveis no log."""
         self.view.log_message(tr("extract_log_technical_error") + technical_error)
         if preparation:
@@ -209,7 +235,9 @@ class ExtractionController(QObject):
         else:
             title = tr("extract_failed_title")
             message = tr("extract_failed_message")
-        self.tab.set_progress(title, self.tab.progress_bar.value())
+        if partial:
+            message += "\n\n" + partial
+        self.tab.set_progress(title + (" — " + partial if partial else ""), self.tab.progress_bar.value())
         QMessageBox.warning(self.view, title, message)
 
     def _retire_worker(self, worker: ExtractionWorker | None = None) -> None:

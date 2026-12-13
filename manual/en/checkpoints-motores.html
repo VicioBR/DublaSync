@@ -1,0 +1,50 @@
+<h1>Engine-specific columns</h1>
+<p>Each analysis offers a fill control for positive corrections. Segmented also shows the section, detected break and offset.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+<ul>
+  <li><a href="#checkpoints.temporal-loop">Loop in Temporal Analysis</a></li>
+  <li><a href="#checkpoints.segmented-fill">Fill in Segmented Analysis</a></li>
+  <li><a href="#checkpoints.segmented-section">Section</a></li>
+  <li><a href="#checkpoints.detected-break">Detected break</a></li>
+  <li><a href="#checkpoints.detected-offset">Offset</a></li>
+  <li><a href="#checkpoints.refine">Refine in video in the simplified table</a></li>
+</ul>
+<p><a href="help:checkpoints">Back to the checkpoint table</a></p>
+</td></tr></table>
+<h2><a name="checkpoints.temporal-loop"></a>Loop in Temporal Analysis</h2>
+<p><img src="help-image:temporal-loop" width="565" alt="Correction and Loop columns in Temporal Analysis"></p>
+<p class="figure-caption">The +800 ms checkpoint offers a Loop checkbox. The option is unavailable at -600 ms.</p>
+
+<p>If a positive correction offers a <b>Loop</b> checkbox, check it to fill the added time with a short segment repeated near the splice. Leave it unchecked for silence. A hyphen means the option is unavailable.</p>
+<p>Use the <a href="help:player.loop">player Loop</a> to hear the transition repeatedly.</p>
+<h2><a name="checkpoints.segmented-fill"></a>Fill in Segmented Analysis</h2>
+<p><img src="help-image:fill-controls" width="245" alt="Fill header and row selector"></p>
+<p class="figure-caption">The row arrow opens the options for that row. The header can apply a mode to all eligible points.</p>
+<p><img src="help-image:fill-row-menu" width="130" alt="Fill menu with Auto, Silence and Loop"></p>
+<p class="figure-caption">Both entry points open the same fill options.</p>
+
+<p>When a checked point adds time, <b>Fill</b> shows the selected mode.</p>
+<ul>
+  <li><b>Auto</b> chooses silence or repeated background audio based on the section.</li>
+  <li><b>Silence</b> fills the added time with silence.</li>
+  <li><b>Loop</b> repeats a short background segment near the splice where material is available.</li>
+</ul>
+<p>Click the cell button with an arrow to change that row. Click the <b>Fill</b> header once and choose an option to change all eligible rows. Double-click the header to fit the column to its contents without opening the menu. The defaults are <kbd>F</kbd> for the current row and <kbd>Shift+F</kbd> for all eligible rows.</p>
+<p>A change from the header is a single history entry. <b>Undo</b> restores each row's previous mode.</p>
+<h2><a name="checkpoints.segmented-section"></a>Section</h2>
+<p>This column shows the reference interval associated with the checkpoint. Use it to locate the end of the section. Check the times again after checking, unchecking or moving breaks, as they follow the active plan.</p>
+<p>Double-click the cell to locate the break on the waveforms, then play the section to listen.</p>
+<h2><a name="checkpoints.detected-break"></a>Detected break</h2>
+<p>This is the position found by the analysis. <b>~</b> marks an approximate time, a hyphen means no time is available, and <b>Manual</b> identifies a checkpoint added during review. Hover to read available location details.</p>
+<p>Compare this with <b>Reference video</b> to see where the plan places the splice. Use <a href="help:checkpoints.reference-time">Reference video</a> to move it.</p>
+<h2><a name="checkpoints.detected-offset"></a>Offset</h2>
+<p>This is the timing difference between the dubbed voice and the reference in the section, in milliseconds. It is the accumulated lead or delay. <b>Correction</b> is the time added or removed at one break.</p>
+<p>The displayed offset can change as you adjust breaks. Hover to read the initial value. To adjust the section, edit <a href="help:checkpoints.correction">Correction</a> and listen to the preview.</p>
+<h2><a name="checkpoints.refine"></a>Refine in video in the simplified table</h2>
+<p>When Temporal Analysis opens the simplified table and the reference contains video, the row may offer <b>Refine in video…</b>.</p>
+<ol>
+  <li>Click it and choose a frame or time near the break.</li>
+  <li>Check the position and corresponding cut. If the cut is rejected, choose another time within the available section.</li>
+  <li>Click <b>Use this point</b> to bring your selection back to the table.</li>
+</ol>
+<p>In integrated review, use the player next to the table and edit <a href="help:checkpoints.reference-time">Reference video</a> in the row.</p>

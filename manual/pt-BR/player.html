@@ -1,0 +1,94 @@
+<h1>Player de vídeo</h1>
+<p>Use o player para localizar uma cena, ouvir o mesmo trecho nas duas faixas e conferir os efeitos de uma correção. A barra de progresso, o campo de tempo e as waveforms permitem escolher onde começar.</p>
+
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <ul>
+    <li><a href="#player.playback">Reproduzir e pausar</a></li>
+    <li><a href="#player.timeline">Buscar na barra de progresso</a></li>
+    <li><a href="#player.time">Escolher um quadro ou um instante</a></li>
+    <li><a href="#player.steps">Avançar ou voltar em passos</a></li>
+    <li><a href="#player.loop">Repetir um trecho com Loop</a></li>
+    <li><a href="#player.audio">Escolher o áudio e ajustar o volume</a></li>
+    <li><a href="#player.pause-magnet">Encaixar uma quebra com o Ímã de pausas</a></li>
+    <li><a href="#player.video">Recolher o vídeo ou usar tela cheia</a></li>
+    <li><a href="#player.backend">Identificar o player em uso</a></li>
+  </ul>
+</td></tr></table>
+
+<h2><a name="player.playback"></a>Reproduzir e pausar</h2>
+<p><img src="help-image:player" width="820" alt="Barra de controles de reprodução em tema escuro"></p>
+<ol><li>Reproduzir.</li><li>Barra de progresso.</li><li>Loop do player.</li></ol>
+
+<p>Clique no botão <b>Reproduzir</b> para ouvir a partir da posição selecionada. Durante a reprodução, o mesmo botão se torna <b>Pausar</b>. Na imagem do vídeo, um clique esquerdo também alterna entre reproduzir e pausar.</p>
+<p>O controle fica disponível depois que a mídia está pronta. Se estiver digitando um novo tempo, confirme com <b>Ir</b> ou <kbd>Enter</kbd> antes de reproduzir. Quando a faixa ajustada estiver sendo preparada, a escuta começa assim que o trecho fica pronto. Uma falha de leitura aparece na área de status da revisão.</p>
+<p>Os atalhos padrão para reproduzir ou pausar são <kbd>Espaço</kbd> e <kbd>P</kbd>. Os atalhos deste capítulo podem ser personalizados em <b>Configurações</b>, em <b>Atalhos de teclado</b>. Durante a edição de um campo, o teclado segue o comportamento do editor.</p>
+
+<h2><a name="player.timeline"></a>Buscar na barra de progresso</h2>
+<ol>
+  <li>Passe o ponteiro pela barra abaixo do vídeo para consultar o tempo naquela posição. Quando houver imagem disponível, a miniatura mostra a cena correspondente. As marcas verticais indicam capítulos incluídos no arquivo de referência. Passe sobre uma marca para ver o nome e o horário de início.</li>
+  <li>Clique na barra ou arraste o indicador até a região desejada. A miniatura fica oculta durante o arraste. Com a mídia pausada, a seleção precisa é confirmada quando você solta o botão.</li>
+  <li>Durante a reprodução, a busca pode acompanhar o arraste. Com um intervalo de Loop selecionado, ou se o destino sair do trecho de áudio ajustado que está pronto para escuta, o player pode pausar para preparar a nova posição.</li>
+</ol>
+<p>Use a miniatura para localizar uma cena. Para escolher o instante exato, use o <a href="#player.time">campo de tempo</a> ou a <a href="help:waveforms.needle">agulha da waveform</a>.</p>
+
+<h2><a name="player.time"></a>Escolher um quadro ou um instante</h2>
+<p><img src="help-image:time-controls" width="320" alt="Campo de tempo, botão Ir e seletor Quadro"></p>
+<p class="figure-caption">O campo de tempo, o botão Ir e o seletor de modo ficam na mesma linha.</p>
+<p><img src="help-image:time-mode" width="150" alt="Seletor com o modo Timestamp"></p>
+<p class="figure-caption">O modo Timestamp mostra a posição em milissegundos.</p>
+
+<ul>
+  <li><b>Quadro.</b> Use para conferir a imagem de um quadro do vídeo. Se a taxa de quadros estiver disponível, o campo mostra horas, minutos, segundos e quadros no formato <code>HH:MM:SS:QQ</code>. A dica do campo informa a faixa válida para o último grupo.</li>
+  <li><b>Timestamp.</b> Use para escolher um instante em milissegundos, inclusive entre dois quadros. Digite <code>HH:MM:SS.mmm</code>, <code>MM:SS.mmm</code> ou o tempo em segundos. Por exemplo, <code>00:10.500</code> seleciona dez segundos e meio.</li>
+</ul>
+<p>Clique no grupo do campo que deseja alterar. As setas do campo, assim como <kbd>↑</kbd> e <kbd>↓</kbd> com foco nele, ajustam horas, minutos, segundos ou a última unidade exibida. Clique em <b>Ir</b> ou pressione <kbd>Enter</kbd> para buscar. Se o campo indicar valor inválido ou fora da duração da mídia, corrija a entrada e confirme novamente.</p>
+<p>Por padrão, <kbd>Ctrl+G</kbd> põe o foco no campo de tempo e <kbd>T</kbd> alterna entre <b>Quadro</b> e <b>Timestamp</b> quando o seletor está disponível.</p>
+
+<h2><a name="player.steps"></a>Avançar ou voltar em passos</h2>
+<p><img src="help-image:frame-steps" width="355" alt="Botões de quadro anterior, próximo e passos de um segundo"></p>
+<p class="figure-caption">Use as setas com barras para avançar por quadro e os botões -1 e +1 para um segundo por vez.</p>
+
+<p>Em <b>Quadro</b>, use <b>Quadro anterior</b> ou <b>Próximo quadro</b>. Em <b>Timestamp</b>, os mesmos botões voltam ou avançam 1 ms. As setas <kbd>←</kbd> e <kbd>→</kbd> seguem o modo atual. Para mudar um segundo de cada vez, use os botões de <b>Voltar 1 s</b> e <b>Avançar 1 s</b> ou <kbd>Shift+←</kbd> e <kbd>Shift+→</kbd>.</p>
+<p>Use <kbd>Home</kbd> e <kbd>End</kbd> para ir ao início ou ao fim da mídia. Quando a busca de um quadro ainda estiver em andamento, aguarde o quadro aparecer antes de avançar novamente.</p>
+
+<h2><a name="player.loop"></a>Repetir um trecho com Loop</h2>
+<p><img src="help-image:loop-button" width="225" alt="Botão Loop realçado ao lado de Reproduzir"></p>
+<p class="figure-caption">As setas circulares ficam realçadas quando o Loop está ligado.</p>
+<p><img src="help-image:loop-range" width="380" alt="Seleção de Loop entre as marcas A e B nas duas waveforms"></p>
+<p class="figure-caption">Os marcadores A e B delimitam a região sombreada que será repetida.</p>
+
+<ol>
+  <li>Ative <b>Loop</b>. O player abre as waveforms se estiverem recolhidas.</li>
+  <li>Em uma das faixas, pressione o botão esquerdo fora da alça da agulha e arraste do início ao fim do trecho. A seleção aparece nas duas faixas. A dica do controle mostra os horários <b>A</b> e <b>B</b>.</li>
+  <li>Pressione <b>Reproduzir</b>. O player começa em <b>A</b> e volta ao início da seleção quando chega a <b>B</b>.</li>
+</ol>
+<p>Para mover o intervalo de escuta inteiro, arraste por dentro da seleção. Para encurtar ou ampliar, arraste uma das bordas. Use a alça redonda no alto da waveform para mover a agulha enquanto o Loop está ativo. Desative <b>Loop</b> para sair da repetição. O atalho padrão é <kbd>L</kbd>.</p>
+<p>O Loop do player repete a escuta para comparação. A opção <b>Loop</b> da tabela Temporal e a opção de repetição em <b>Preencher</b> na Segmentada se aplicam ao áudio usado para preencher uma correção positiva.</p>
+
+<h2><a name="player.audio"></a>Escolher o áudio e ajustar o volume</h2>
+<p><img src="help-image:audio-source" width="205" alt="Seletor da fonte de reprodução com Dublagem ajustada"></p>
+<p class="figure-caption">Use esse seletor para escolher o que deseja ouvir no player.</p>
+<p><img src="help-image:level-and-volume" width="74" alt="Controle deslizante de volume ao lado das waveforms"></p>
+<p class="figure-caption">O volume regula a escuta. Os controles de altura atuam sobre o desenho das ondas.</p>
+
+<p>No seletor do player, escolha <b>Áudio original</b> para ouvir a referência ou <b>Dublagem ajustada</b> para ouvir a prévia do plano de revisão. A seleção altera a fonte de escuta. As duas waveforms continuam disponíveis para comparação. Use <kbd>Alt+1</kbd> e <kbd>Alt+2</kbd> para escolher as faixas e <kbd>A</kbd> para alternar durante a reprodução. Se o trecho ajustado ainda estiver em preparação, aguarde a prévia.</p>
+<p>Para comparar o mesmo som, selecione um trecho curto em <a href="#player.loop">Loop</a>, escute a referência e alterne para a dublagem. Use um som fácil de reconhecer, como uma batida ou o começo de uma fala.</p>
+<p>Ajuste o <b>Volume</b> no controle ao lado das waveforms. A dica mostra a porcentagem após o ajuste. <kbd>Alt+↑</kbd> e <kbd>Alt+↓</kbd> aumentam ou diminuem o volume. <kbd>Shift+V</kbd> silencia ou restaura a escuta. A roda sobre o controle de volume rola a janela. Os controles de <a href="help:waveforms.gain">Altura da onda</a> atuam no desenho das faixas.</p>
+<p>O medidor <b>Nível de áudio</b> acompanha a fonte em reprodução. As linhas claras marcam picos. <code>−∞ dB</code> indica silêncio. Um hífen sozinho indica ausência de leitura.</p>
+
+<h2><a name="player.pause-magnet"></a>Encaixar uma quebra com o Ímã de pausas</h2>
+<p><img src="help-image:pause-magnet" width="95" alt="Ícone realçado do Ímã de pausas"></p>
+<p class="figure-caption">O controle com o ícone de ímã fica na barra do player.</p>
+
+<p>O botão de ímã indica <b>Ímã de pausas ligado</b> ou <b>Ímã de pausas desligado</b>. Ligue-o para encaixar o bloco vermelho em uma pausa próxima da dublagem enquanto arrasta o corpo ou a alça que move a quebra. Ao encontrar o encaixe, confira a posição antes de soltar e ouça a transição.</p>
+<p>Use o próprio botão ou <kbd>Shift+M</kbd> para alternar. O estado do ímã é salvo para as próximas revisões. Consulte <a href="help:correction">Correção de sincronia</a> para identificar as alças do bloco.</p>
+
+<h2><a name="player.video"></a>Recolher o vídeo ou usar tela cheia</h2>
+<p>Arraste a alça abaixo da imagem para cima para reduzir a altura ou recolher o vídeo e os medidores. A barra de progresso e os controles ficam disponíveis. Com o vídeo recolhido, a miniatura aparece abaixo da barra. Arraste a alça para baixo para mostrar a imagem novamente.</p>
+<p>O botão <b>Tela cheia</b> e <kbd>F11</kbd> ampliam a janela da análise. Para voltar ao tamanho anterior com a revisão aberta, use <b>Sair da tela cheia</b> ou pressione <kbd>F11</kbd> de novo. Na Temporal, <kbd>Esc</kbd> também sai da tela cheia. Na Segmentada, <kbd>Esc</kbd> pode fechar a revisão. Se houver uma edição por arraste em andamento, <kbd>Esc</kbd> primeiro cancela o gesto.</p>
+<p><a href="help:interface.window">Consulte os ajustes da janela e dos painéis</a>.</p>
+
+<h2><a name="player.backend"></a>Identificar o player em uso</h2>
+<p>O rótulo <b>FFmpeg</b> ou <b>MPV</b> identifica o player ativo. Passe o ponteiro sobre ele para consultar o modo de decodificação. Quando o programa indica aceleração por hardware, o rótulo mostra <b>HW</b>. A dica pode informar o renderizador ou o uso de software pela CPU.</p>
+<p>Na aba <b>Configurações</b>, procure <b>Player de vídeo</b>. <b>FFmpeg (padrão)</b> é a opção padrão. Para usar <b>MPV (opcional)</b>, indique uma pasta que contenha a biblioteca libmpv e clique em <b>Aplicar</b> quando a biblioteca for encontrada. Se o MPV ficar indisponível durante a abertura ou a reprodução, a revisão pode voltar ao player padrão e mostrar o motivo na dica do rótulo.</p>

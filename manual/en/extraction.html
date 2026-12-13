@@ -1,0 +1,32 @@
+<h1>Track extraction</h1>
+<p>Use <b>Extract</b> to copy tracks and other items out of media files. For example, extract only the dubbed audio from an MKV so you can load it later in the Synchronizer.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>On this page</b></p>
+  <p><a href="#extraction.inventory">Load files and select tracks</a></p>
+  <p><a href="#extraction.filters">Select by language and properties</a></p>
+  <p><a href="#extraction.formats">Formats, engines, and outputs</a></p>
+</td></tr></table>
+
+<h2><a name="extraction.inventory"></a>Load files and select tracks</h2>
+<p><img src="help-image:app-extraction" width="1050" alt="Extract tab with callouts on the overall selection button, language filter, contents tree, and extraction action"></p>
+<p class="figure-caption">The tree shows the example files and their tracks after inspection.</p>
+<ol>
+  <li>Load files in the list area. You can also drop files or a folder, or use <b>Add files</b> from the context menu. After inspection, expand a file to see its available contents.</li>
+  <li>Use <b>Check all</b> (1) for a broad selection, the <b>Tracks</b> button with a language tag (2) to select the preferred language, or checkboxes in the tree (3) to select individual items.</li>
+  <li>Check <b>Content</b>, <b>Progress</b>, <b>Engine</b>, and <b>Availability</b>. Media type, language, codec, and other metadata help identify a track. Unavailable items are excluded from selection. Use the expand and collapse controls to show or hide the tracks for all files.</li>
+  <li>Click <b>Extract selected</b> (4). Review any format prompts and follow progress. Use <b>Open output folder</b> to locate the resulting files.</li>
+</ol>
+
+<h2><a name="extraction.filters"></a>Select by language and properties</h2>
+<p><img src="help-image:app-extraction-menu" width="315" alt="Extract context menu with file management and content selection commands"></p>
+<p class="figure-caption">Right-click the tree to select groups of tracks or manage loaded files.</p>
+<p>Use the tree menu to check or uncheck groups by type and by the properties offered for the items present. Depending on the tracks, these can include language, codec, audio properties, or forced subtitles. A file’s menu also lets you open it, open its source folder, or remove entries from the list. Removing an entry leaves the media file on disk.</p>
+<p>The language button uses the tag selected under <a href="help:settings.preferences">Extraction in Settings</a>. A regional option considers the region in track metadata. For Brazilian Portuguese, if a file has no matching Brazilian track, the app can select other Portuguese tracks. Check the selection before extracting.</p>
+
+<h2><a name="extraction.formats"></a>Formats, engines, and output files</h2>
+<ul>
+  <li>The inventory can include audio, video, subtitles, chapters, attachments, and tags when supported by the container and tools. The <b>Engine</b> column identifies FFmpeg or MKVToolNix for the task. The output format depends on the media and available options.</li>
+  <li>For AAC, choose <b>M4A</b> to keep the track in a container or <b>AAC</b> to extract the raw stream when prompted. For eligible groups of audio and subtitles, the app can offer separate files or an MKA container per source. The option to remember a format keeps the choice for future extractions. Review the full-track or core options where shown.</li>
+  <li>Text subtitles such as <code>mov_text</code> can be converted to SRT. Image-based subtitles such as SUP or the IDX and SUB pair retain their graphical format.</li>
+</ul>
+<p>If a track fails, check its status, the operating messages, and the <a href="help:settings.tools">tool settings</a>. Extraction can complete part of the selection. Verify which files were written before running the operation again.</p>

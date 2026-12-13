@@ -1,0 +1,51 @@
+<h1>Reading the waveforms</h1>
+<p>Compare the timing of the same sounds in the two tracks. Peaks help locate an event such as a door closing or the beginning of a line.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+<p><b>On this page</b></p>
+<ul>
+  <li><a href="#tracks">Identify each track</a></li>
+  <li><a href="#waveforms.labels">Colors and watermarks</a></li>
+  <li><a href="#waveforms.gain">Adjust waveform height</a></li>
+  <li><a href="help:waveforms.zoom">Zoom and navigation</a></li>
+  <li><a href="#waveforms.needle">Move the playhead</a></li>
+  <li><a href="#waveforms.markers">Read markers and indicators</a></li>
+  <li><a href="#waveforms.resize">Show and resize tracks</a></li>
+</ul>
+</td></tr></table>
+<h2><a name="tracks"></a>Identify each track</h2>
+<p><img src="help-image:waveforms" width="820" alt="Two dark waveforms with five markers"></p>
+<ol><li>Original audio in the upper track.</li><li>Adjusted dub in the lower track.</li><li>Playhead.</li><li>Zoom +.</li><li>Zoom -.</li></ol>
+
+<p>The upper track shows <a href="help:waveforms.original">Original audio</a> for listening and comparison. The lower track shows <a href="help:waveforms.adjusted">Adjusted dub</a>. Apply breaks, corrections and moves to the lower track.</p>
+<p>Both tracks share the playhead, the <a href="help:player.loop">Loop</a> selection and the visible time range. The player audio selector chooses what you hear.</p>
+<h2><a name="waveforms.labels"></a>Colors and watermarks</h2>
+<ul>
+  <li><b>Ruler and peaks.</b> Read time from left to right. The center line is zero amplitude in loaded sections. Higher peaks indicate higher amplitude.</li>
+  <li><b>Watermarks.</b> <b>Original audio</b> and <b>Adjusted dub</b> identify the tracks. In the Dark theme the original is gold and the adjusted track is purple.</li>
+  <li><b>Region in preparation.</b> Hatching marks waveform data that is loading or unavailable. Where there is room, the region shows a preparation or error message. A continuous center line can mean loaded silence.</li>
+  <li><b>Moved sections.</b> Orange in the lower track identifies shifted peaks or silence inserted by <b>Move audio</b>. Its scissors indicate the amount cut from the interval.</li>
+</ul>
+<h2><a name="waveforms.gain"></a>Adjust waveform height</h2>
+<p><img src="help-image:waveform-gain" width="74" alt="Two waveform height sliders"></p>
+<p class="figure-caption">Each track has its own vertical height slider.</p>
+
+<p>Use the vertical <b>Waveform height</b> control to the right of each track. Increase it for small peaks or reduce it when the wave fills almost the whole height. Each track has its own control. The time ruler and positions stay the same. Use <a href="help:player.audio">player volume</a> to change what you hear.</p>
+<p>For the upper track, use <kbd>Ctrl+↑</kbd> and <kbd>Ctrl+↓</kbd>. For the lower track, use <kbd>Ctrl+Shift+↑</kbd> and <kbd>Ctrl+Shift+↓</kbd>. The wheel scrolls the window when the pointer is over a height control.</p>
+<h2><a name="navigation"></a><a name="waveforms.needle"></a>Move the playhead and check a section</h2>
+<ol>
+  <li>With Loop off, click a free point on the upper track to seek. The red playhead marks the position on both tracks.</li>
+  <li>Drag the round handle at the top. Hover over it to see the time. Release to confirm the seek.</li>
+  <li><a href="help:waveforms.zoom">Zoom in</a> and compare peaks. Use the <a href="help:player.audio">audio selector</a> to listen to each track at the same place.</li>
+</ol>
+<p>The upper handle can seek even with Loop on. In the lower track, clicking a red block selects its checkpoint. To pan the ruler without seeking or editing, use <a href="help:waveforms.pan">Shift + drag, middle drag or Ctrl + wheel</a>.</p>
+<h2><a name="waveforms.markers"></a>Read markers and indicators</h2>
+<ul>
+  <li><b>Playhead.</b> The shared red line and upper handle follow the selected or playing time when it is visible.</li>
+  <li><b>Loop region.</b> The highlighted selection runs from <b>A</b> to <b>B</b>. With <a href="help:player.loop">player Loop</a> on, drag the area or its edges on either track.</li>
+  <li><b>Red block and correction handles.</b> These appear in Adjusted dub. The number identifies the checkpoint. The body and round handle move the point. The correction edge changes the correction amount. See <a href="help:correction">Sync correction</a>.</li>
+  <li><b>Scissors.</b> Pink marks a negative checkpoint correction. Orange marks audio removed by <a href="help:move-audio">Move audio</a>. Hover to read the duration.</li>
+  <li><b>Automatic.</b> In Segmented, this marker is the originally suggested splice point. Its tooltip shows the original point, the detected change when available and the distance between them.</li>
+</ul>
+<h2><a name="waveforms.resize"></a>Show and resize tracks</h2>
+<p>Toggle <b>Waveform</b> on the review bar or press <kbd>W</kbd>.</p>
+<p>Drag the divider between tracks to adjust the upper track. Use the handle below the whole waveform panel for the lower track. To change the visible time range, use <a href="help:waveforms.zoom">Zoom + or the mouse wheel</a>. Use the review scroll bar if panels extend beyond the visible area.</p>

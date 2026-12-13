@@ -1,0 +1,57 @@
+<h1>Colunas da Temporal e da Segmentada</h1>
+<p>Cada análise oferece um controle de preenchimento para correções que acrescentam tempo. A Segmentada também exibe a extensão do trecho, a quebra detectada e a defasagem.</p>
+
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <ul>
+    <li><a href="#checkpoints.temporal-loop">Loop da Análise Temporal</a></li>
+    <li><a href="#checkpoints.segmented-fill">Preencher na Análise Segmentada</a></li>
+    <li><a href="#checkpoints.segmented-section">Trecho</a></li>
+    <li><a href="#checkpoints.detected-break">Quebra detectada</a></li>
+    <li><a href="#checkpoints.detected-offset">Defasagem</a></li>
+    <li><a href="#checkpoints.refine">Refinar no vídeo na tabela simplificada</a></li>
+  </ul>
+  <p><a href="help:checkpoints">Voltar à tabela de checkpoints</a></p>
+</td></tr></table>
+
+<h2><a name="checkpoints.temporal-loop"></a>Loop da Análise Temporal</h2>
+<p><img src="help-image:temporal-loop" width="565" alt="Colunas Correção e Loop da Análise Temporal"></p>
+<p class="figure-caption">O checkpoint de +800 ms oferece a caixa Loop. O de -600 ms mostra a opção indisponível.</p>
+
+<p>Quando uma correção positiva oferece a caixa em <b>Loop</b>, marque-a para preencher o tempo acrescentado com a repetição de um trecho curto próximo da emenda. Deixe a caixa desmarcada para preencher com silêncio. Um hífen na célula indica que a opção está indisponível.</p>
+<p>Use o <a href="help:player.loop">Loop do player</a> para ouvir a transição mais de uma vez e conferir o preenchimento.</p>
+
+<h2><a name="checkpoints.segmented-fill"></a>Preencher na Análise Segmentada</h2>
+<p><img src="help-image:fill-controls" width="245" alt="Cabeçalho Preencher e seletor da linha"></p>
+<p class="figure-caption">A seta da célula abre as opções para a linha. O cabeçalho permite aplicar um modo a todos os pontos elegíveis.</p>
+<p><img src="help-image:fill-row-menu" width="130" alt="Menu Preencher com Auto, Silêncio e Loop"></p>
+<p class="figure-caption">Os dois pontos de entrada abrem as mesmas opções de preenchimento.</p>
+
+<p>Quando um checkpoint marcado acrescenta tempo, a célula <b>Preencher</b> indica o modo de preenchimento.</p>
+<ul>
+  <li><b>Auto</b> escolhe entre silêncio e repetição de áudio de fundo de acordo com o trecho.</li>
+  <li><b>Silêncio</b> preenche o espaço acrescentado com silêncio.</li>
+  <li><b>Loop</b> repete um trecho curto de áudio de fundo perto da emenda quando há material disponível.</li>
+</ul>
+<p>Clique no botão da célula, que tem uma seta à direita, para alterar apenas aquela linha. Para aplicar a mesma opção às linhas elegíveis, clique uma vez no cabeçalho <b>Preencher</b> e escolha uma opção. Um duplo clique no cabeçalho ajusta a largura da coluna ao conteúdo, sem abrir o menu. Os atalhos padrão são <kbd>F</kbd> para a linha atual e <kbd>Shift+F</kbd> para todas as elegíveis.</p>
+<p>A alteração geral entra no histórico como uma única edição. Use <b>Desfazer</b> para recuperar os modos que cada linha usava antes.</p>
+
+<h2><a name="checkpoints.segmented-section"></a>Trecho</h2>
+<p>A coluna mostra o intervalo associado ao checkpoint na linha do tempo da referência. Use-a para identificar até onde vai a parte da dublagem a conferir. Ao marcar, desmarcar ou mover quebras, confira novamente os limites exibidos, que acompanham o plano ativo.</p>
+<p>Dê um duplo clique na célula para localizar a quebra nas waveforms. Depois reproduza o trecho para escutar o resultado.</p>
+
+<h2><a name="checkpoints.detected-break"></a>Quebra detectada</h2>
+<p>Mostra a posição localizada pela análise. O prefixo <b>~</b> indica uma posição aproximada e um hífen indica que não há horário disponível. <b>Manual</b> identifica um checkpoint inserido durante a revisão. Passe o ponteiro pela célula para consultar o detalhe de localização disponível.</p>
+<p>Compare esse horário com <b>Vídeo referência</b> para conferir onde a emenda está definida no plano. Para mudar a emenda, use <a href="help:checkpoints.reference-time">Vídeo referência</a>.</p>
+
+<h2><a name="checkpoints.detected-offset"></a>Defasagem</h2>
+<p>Indica em milissegundos a diferença de tempo entre a voz dublada e a referência no trecho. O valor representa o adiantamento ou atraso acumulado. Já <b>Correção</b> é a quantidade de tempo acrescentada ou retirada em uma quebra específica.</p>
+<p>O plano pode atualizar a defasagem exibida à medida que você ajusta as quebras. Passe o ponteiro para consultar o valor inicial. Para alterar a sincronia do trecho, edite <a href="help:checkpoints.correction">Correção</a> e ouça a prévia.</p>
+
+<h2><a name="checkpoints.refine"></a>Refinar no vídeo na tabela simplificada</h2>
+<p>Quando a Análise Temporal abre a tabela simplificada e a referência contém vídeo, pode aparecer o botão <b>Refinar no vídeo…</b> na linha.</p>
+<ol>
+  <li>Clique no botão e use o player de refinamento para escolher um quadro ou instante perto da quebra.</li>
+  <li>Confira a posição e o corte correspondente. Se houver um aviso sobre o corte, escolha outro instante dentro do trecho disponível.</li>
+  <li>Clique em <b>Usar esse ponto</b> para levar a posição escolhida à tabela.</li>
+</ol>
+<p>Na janela de revisão integrada, use o player junto da tabela e ajuste <a href="help:checkpoints.reference-time">Vídeo referência</a> na própria linha.</p>

@@ -17,6 +17,7 @@ from pathlib import Path
 from PySide6.QtCore import QLocale
 
 from utils.translations import tr
+from utils.process_control import run_cancellable
 from utils import ffmpeg_tools as ft
 from utils import mkvtoolnix_handler as mth
 
@@ -529,7 +530,7 @@ def _packet_bitrate_is_variable(
 ) -> bool:
     """Confirma VBR pela variação real dos tamanhos dos frames."""
     try:
-        result = subprocess.run(
+        result = run_cancellable(
             [
                 probe, "-v", "error", "-select_streams", f"a:{audio_index}",
                 "-read_intervals", "%+12", "-show_entries",
@@ -716,7 +717,7 @@ def _audio_metadata_by_order(path: str, ffmpeg_path: str | None) -> dict[int, di
         return {}
     probe = str(Path(ffmpeg).with_name("ffprobe.exe" if Path(ffmpeg).suffix.lower() == ".exe" else "ffprobe"))
     try:
-        result = subprocess.run(
+        result = run_cancellable(
             [probe, "-v", "error", "-show_streams", "-of", "json", path],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
             check=False, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -810,7 +811,7 @@ def _ffprobe_items(
     if not ffmpeg:
         raise RuntimeError(tr("extract_inspect_ffmpeg_missing"))
     probe = str(Path(ffmpeg).with_name("ffprobe.exe" if Path(ffmpeg).suffix.lower() == ".exe" else "ffprobe"))
-    result = subprocess.run([probe, "-v", "error", "-show_streams", "-show_chapters", "-show_format", "-of", "json", path],
+    result = run_cancellable([probe, "-v", "error", "-show_streams", "-show_chapters", "-show_format", "-of", "json", path],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         check=False, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     if result.returncode != 0:

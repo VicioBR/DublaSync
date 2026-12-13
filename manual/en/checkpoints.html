@@ -1,0 +1,52 @@
+<h1>Checkpoint table</h1>
+<p>Use the table to locate breaks, decide which ones enter the review plan and check splices in <b>Adjusted dub</b>. Use <b>Original audio</b> as your listening reference.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+<p><b>Use the table</b></p>
+<ul>
+  <li><a href="#checkpoints.overview">Show the table and select a row</a></li>
+  <li><a href="#checkpoints.number">Number and Manual marker</a></li>
+  <li><a href="#checkpoints.enabled">Check or uncheck checkpoints</a></li>
+  <li><a href="#checkpoints.remove">Remove a break</a></li>
+  <li><a href="#checkpoints.dub-cut">Dubbing cut</a></li>
+  <li><a href="#checkpoints.table-gestures">Table gestures</a></li>
+  <li><a href="#checkpoints.columns">Resize columns</a></li>
+</ul>
+<p><a href="help:checkpoints.reference-time">Edit values and check results</a> | <a href="help:checkpoints.temporal-loop">Find engine-specific columns</a></p>
+</td></tr></table>
+<h2><a name="checkpoints.overview"></a>Show the table and select a row</h2>
+<p><img src="help-image:checkpoints" width="820" alt="Segmented Analysis checkpoint table with four columns highlighted"></p>
+<ol><li>Checkpoint number.</li><li>Reference video.</li><li>Correction in milliseconds.</li><li>Section sync.</li></ol>
+
+<p>Click <b>CheckPoints</b> to show or collapse the table. The count includes unchecked rows. The default shortcut is <kbd>C</kbd>.</p>
+<p>Review can position the player at a checkpoint automatically. Click a row to select it for an action such as <b>Remove break</b> from the keyboard. The checkbox shows whether the point is part of the plan. The player can be at an unchecked row, and selection highlighting can be subtle in Segmented.</p>
+<p>Use <kbd>Alt+←</kbd> and <kbd>Alt+→</kbd> to move between checkpoints. Editing can be unavailable in a read-only review or while processing.</p>
+<h2><a name="checkpoints.number"></a>Number and Manual marker</h2>
+<p><img src="help-image:checkpoint-actions" width="154" alt="Checkpoint number, remove button and enabled indicator"></p>
+<p class="figure-caption">The first three columns identify, remove and enable each checkpoint.</p>
+<p><b>No.</b> matches the number on the red waveform block. An asterisk such as <b>3*</b> marks a manually inserted checkpoint. Rows and blocks are renumbered after insertion or removal.</p>
+<p>Click <b>No.</b> to return to the checkpoint time, even when the row is already active. Use the <a href="help:waveforms.markers">waveform markers</a> to check the block position.</p>
+<h2><a name="checkpoints.enabled"></a>Check or uncheck checkpoints</h2>
+<p><img src="help-image:restore-temporal" width="244" alt="Temporal Restore menu with Uncheck all"></p>
+<p class="figure-caption">The commands for enabling or disabling all points are in Restore.</p>
+
+<p>Use the checkbox under the power icon. Checked rows enter the review plan. Uncheck a row to hear the plan without its correction and keep the row for later. You can also select the row and press <kbd>Ctrl+Space</kbd>.</p>
+<p>Use <b>Restore</b> to check or uncheck all rows. The default <kbd>Ctrl+Shift+A</kbd> toggles all. If boxes are blocked, wait until processing finishes.</p>
+<h2><a name="checkpoints.remove"></a>Remove a break</h2>
+<p>Click the row's <b>×</b> in the trash column, or select the row and press <kbd>Del</kbd>. The button can remove an unchecked row while editing is available.</p>
+<p>Removal takes the break out of the plan. Check nearby rows and listen because neighboring values can be recalculated to preserve sync at later checked points. Use <b>Undo</b> or <kbd>Ctrl+Z</kbd> to recover the latest removal, whether detected or manual.</p>
+<p>In Segmented, <b>Restore correction</b> can recover removed detected checkpoints one at a time in removal order. Use <b>Undo</b> for manual breaks.</p>
+<h2><a name="checkpoints.dub-cut"></a>Dubbing cut</h2>
+<p>This is the dub time where the plan places the splice. It is calculated using <b>Reference video</b> and the adjustments accumulated in the plan, so those positions can differ.</p>
+<p>In integrated review, edit <a href="help:checkpoints.reference-time">Reference video</a> to move the point and check the new cut on the <a href="help:waveforms.adjusted">Adjusted dub waveform</a>.</p>
+<h2><a name="checkpoints.table-gestures"></a>Table gestures</h2>
+<table width="100%" cellspacing="0" cellpadding="6" border="1">
+  <tr><th>Gesture</th><th>Result</th></tr>
+  <tr><td>Left click</td><td>Selects a row or uses the cell control. <b>No.</b> returns to the checkpoint time.</td></tr>
+  <tr><td>Left double-click on an editable value</td><td>Opens the cell editor for available <b>Reference video</b>, <b>Correction</b> or <b>Move audio</b> values.</td></tr>
+  <tr><td>Left double-click in a navigation column</td><td>Seeks and centers both waveforms at the current zoom. In Segmented, <b>No.</b>, <b>Section</b>, <b>Detected break</b>, <b>Dubbing cut</b> and <b>Offset</b> seek to the detected break when available.</td></tr>
+  <tr><td>Right double-click</td><td>Resets the opening <b>Correction</b> or the starting <b>Offset</b> of an eligible manual point. In <b>Move audio</b>, it zeros the chosen interval. Other cells in the selected row can restore that point.</td></tr>
+</table>
+<p>See <b>Settings</b> and <b>Keyboard shortcuts</b> to review or customize these defaults.</p>
+<h2><a name="checkpoints.columns"></a>Resize columns</h2>
+<p>Drag the divider between header labels. Double-click a divider to fit that column to its contents, or right-click the header and choose <b>Resize columns</b> to fit all.</p>
+<p>Icon and number columns have fixed widths. DublaSync saves widths separately for each analysis. Scroll horizontally if a column is outside the visible area.</p>

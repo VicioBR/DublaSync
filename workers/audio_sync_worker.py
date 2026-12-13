@@ -21,7 +21,7 @@ from utils.translations import tr
 from utils.process_control import process_creationflags, run_cancellable, run_streaming, terminate_process_async
 from utils.ffmpeg_tools import run_ffmpeg_subprocess
 from utils.media_commands import build_audio_concat_command, build_audio_copy_command, write_concat_list
-from utils.output_files import commit_output_file, remove_output_file, validate_output_file, working_output_path
+from utils.output_files import commit_output_file, remove_output_file, validate_media_output, working_output_path
 class AudioSyncCancelled(Exception):
     pass
 
@@ -43,6 +43,7 @@ class AudioSyncWorker(QThread):
         self.offset_ms = float(offset_ms)
         self.final_output_path = output_path
         self._requested_output_path = os.path.normcase(os.path.abspath(output_path))
+        self.protected_sources = ()
         self.output_path = str(working_output_path(output_path, label="audiosync"))
         self._committed = False
         self._cancelled = False
@@ -118,7 +119,7 @@ class AudioSyncWorker(QThread):
         except InterruptedError:
             raise AudioSyncCancelled() from None
         except subprocess.TimeoutExpired:
-            raise RuntimeError("Tempo limite excedido ao executar o FFmpeg.") from None
+            raise RuntimeError(tr("audio_ffmpeg_timeout")) from None
         except FileNotFoundError as e:
             raise RuntimeError(str(e))
         finally:
@@ -188,9 +189,8 @@ class AudioSyncWorker(QThread):
 
     def _commit_output(self) -> str:
         self._check_cancelled()
-        output = validate_output_file(
-            self.output_path, tr("audio_output_invalid"),
-        )
+        output = validate_media_output(self.output_path, tr("audio_output_invalid"),
+                                       required_streams={"audio": 1}, cancel_check=lambda: self._cancelled)
         changed = os.path.normcase(os.path.abspath(self.final_output_path)) != self._requested_output_path
         if changed and os.path.exists(self.final_output_path):
             self._output_path_event.clear()
@@ -202,7 +202,9 @@ class AudioSyncWorker(QThread):
             if not self._selected_output_path:
                 raise AudioSyncCancelled()
             self.final_output_path = self._selected_output_path
-        commit_output_file(output, self.final_output_path, tr("audio_output_invalid"))
+        self._check_cancelled()
+        commit_output_file(output, self.final_output_path, tr("audio_output_invalid"),
+                           protected_sources=(self.input_path, *self.protected_sources))
         self._committed = True
         return self.final_output_path
 
@@ -448,11 +450,11 @@ class AudioSyncWorker(QThread):
                 return False
             need_remux = Path(self.output_path).suffix.lower() != elem_ext
             alvo = os.path.join(temp_dir, f"sync{elem_ext}") if need_remux else self.output_path
-            self.log.emit("Aplicando sincronia no stream elementar...")
+            self.log.emit(tr("audio_log_elementary_sync"))
             if not self._concatenate([silencio, base_elem], alvo):
                 return False
             if need_remux:
-                self.log.emit(f"Encapsulando para {out_ext}...")
+                self.log.emit(tr("audio_log_mux").format(value0=out_ext))
                 if not self._copy_stream(alvo, self.output_path, 0):
                     return False
             return True
@@ -683,16 +685,26 @@ class AudioSyncWorker(QThread):
                 self.error.emit(_as_tr("falha_props", "Não foi possível ler as propriedades de áudio do arquivo dublado."))
                 return
             self.last_props = props
-            self.log.emit(f"Processando: {os.path.basename(self.input_path)}")
-            self.log.emit(f"Codec: {props.get('codec_name', '')}")
-            self.log.emit(f"Sample rate: {props.get('sample_rate', '')} Hz")
-            self.log.emit(f"Canais: {props.get('layout', '')}")
-            self.log.emit(f"Bitrate: {props.get('bitrate') or 'desconhecido'}")
-            self.log.emit(f"Sample fmt: {props.get('sample_fmt') or 'desconhecido'}")
-            self.log.emit(f"Formato: {props.get('format_name', '')}")
+            self.log.emit(tr("audio_log_processing").format(value0=os.path.basename(self.input_path)))
+            for key, value in (
+                ("audio_log_codec", props.get("codec_name", "")),
+                ("audio_log_rate", props.get("sample_rate", "")),
+                ("audio_log_channels", props.get("layout", "")),
+                ("audio_log_bitrate", props.get("bitrate") or tr("audio_log_unknown")),
+                ("audio_log_sample_fmt", props.get("sample_fmt") or tr("audio_log_unknown")),
+                ("audio_log_format", props.get("format_name", "")),
+            ):
+                self.log.emit(tr(key).format(value0=value))
             if props.get("frame_ms") is not None:
-                self.log.emit(f"Frame: {format_milliseconds(props['frame_ms'], 3)} ms "
-                              f"({props.get('frame_fonte', 'desconhecida')})")
+                # frame_fonte é um valor interno consultado também por audio_encoding.
+                source = props.get("frame_fonte")
+                source_key = {
+                    "normativa (1 amostra)": "audio_log_frame_sample",
+                    "medida nos pacotes": "audio_log_frame_packets",
+                    "normativa do codec": "audio_log_frame_codec",
+                }.get(source, "audio_log_frame_unknown")
+                self.log.emit(tr("audio_log_frame").format(
+                    value0=format_milliseconds(props["frame_ms"], 3), value1=tr(source_key)))
             else:
                 self.log.emit(tr("audio_frame_undetermined"))
             offset_ms = float(self.offset_ms)

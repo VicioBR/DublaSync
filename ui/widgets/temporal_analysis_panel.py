@@ -72,5 +72,4 @@ class TemporalAnalysisPanel(QWidget):
         self.layoutChanged.emit()
 
     def set_theme(self, is_dark):
-        self.chart.is_dark = bool(is_dark)
-        self.chart.update()
+        self.chart.set_theme(is_dark)

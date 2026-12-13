@@ -1,0 +1,683 @@
+{
+  "schema": 1,
+  "locales": [
+    "pt-BR",
+    "en"
+  ],
+  "introductions": {
+    "temporal": "introduction.temporal",
+    "segmented": "introduction.segmented"
+  },
+  "chapters": [
+    {
+      "id": "introduction",
+      "titles": {"pt-BR": "Introdução", "en": "Introduction"},
+      "pages": {"pt-BR": "pt-BR/introduction.html", "en": "en/introduction.html"},
+      "icon": "open"
+    },
+    {
+      "id": "getting-started",
+      "titles": {"pt-BR": "Primeiros passos", "en": "Getting started"},
+      "pages": {"pt-BR": "pt-BR/getting-started.html", "en": "en/getting-started.html"},
+      "icon": "play",
+      "sections": [
+        {
+          "id": "getting-started.sources",
+          "titles": {"pt-BR": "Carregar os arquivos", "en": "Load the reference and dub"},
+          "anchor": "getting-started.sources"
+        }
+      ]
+    },
+    {
+      "id": "main-window",
+      "titles": {"pt-BR": "Janela principal", "en": "Main window"},
+      "pages": {"pt-BR": "pt-BR/main-window.html", "en": "en/main-window.html"},
+      "icon": "fullscreen",
+      "sections": [
+        {"id": "main-window.tabs", "titles": {"pt-BR": "Abas e navegação", "en": "Tabs and navigation"}, "anchor": "main-window.tabs"},
+        {"id": "main-window.controls", "titles": {"pt-BR": "Controles do Sincronizador", "en": "Synchronizer controls"}, "anchor": "main-window.controls"},
+        {"id": "main-window.help", "titles": {"pt-BR": "Consultar a Central de Ajuda", "en": "Use the Help Center"}, "anchor": "main-window.help"}
+      ]
+    },
+    {
+      "id": "settings",
+      "titles": {"pt-BR": "Configurações", "en": "Settings"},
+      "pages": {"pt-BR": "pt-BR/settings.html", "en": "en/settings.html"},
+      "icon": "open",
+      "sections": [
+        {"id": "settings.preferences", "titles": {"pt-BR": "Aparência, idioma e saída", "en": "Appearance, language, and output"}, "anchor": "settings.preferences"},
+        {"id": "settings.analysis", "titles": {"pt-BR": "Análise e atalhos", "en": "Analysis and shortcuts"}, "anchor": "settings.analysis"},
+        {"id": "settings.tools", "titles": {"pt-BR": "Player, FFmpeg e MKVToolNix", "en": "Player, FFmpeg, and MKVToolNix"}, "anchor": "settings.tools"},
+        {"id": "settings.storage", "titles": {"pt-BR": "Armazenamento e restauração", "en": "Storage and reset"}, "anchor": "settings.storage"}
+      ]
+    },
+    {
+      "id": "media-inputs",
+      "titles": {"pt-BR": "Arquivos, faixas e legendas", "en": "Files, tracks, and subtitles"},
+      "pages": {"pt-BR": "pt-BR/media-inputs.html", "en": "en/media-inputs.html"},
+      "icon": "film",
+      "sections": [
+        {"id": "media-inputs.tracks", "titles": {"pt-BR": "Referência e Dublagem", "en": "Reference and Dubbing"}, "anchor": "media-inputs.tracks"},
+        {"id": "media-inputs.subtitles", "titles": {"pt-BR": "Carregar e sincronizar legendas", "en": "Load and synchronize subtitles"}, "anchor": "media-inputs.subtitles"},
+        {"id": "media-inputs.auxiliary", "titles": {"pt-BR": "Faixa auxiliar de áudio", "en": "Auxiliary audio track"}, "anchor": "media-inputs.auxiliary"}
+      ]
+    },
+    {
+      "id": "synchronizer",
+      "titles": {"pt-BR": "Análise de Sincronia e saída", "en": "Sync analysis and output"},
+      "pages": {"pt-BR": "pt-BR/synchronizer.html", "en": "en/synchronizer.html"},
+      "icon": "audio-waveform",
+      "sections": [
+        {"id": "synchronizer.offsets", "titles": {"pt-BR": "Defasagem constante, deriva e quebras", "en": "Constant, drift, and intermittent offsets"}, "anchor": "synchronizer.offsets"},
+        {"id": "synchronizer.report", "titles": {"pt-BR": "Interpretar o relatório de sincronia", "en": "Read the sync report"}, "anchor": "synchronizer.report"},
+        {"id": "synchronizer.audio", "titles": {"pt-BR": "Sincronizar Áudio", "en": "Synchronize Audio"}, "anchor": "synchronizer.audio"},
+        {"id": "synchronizer.video", "titles": {"pt-BR": "Sincronizar Vídeo", "en": "Synchronize Video"}, "anchor": "synchronizer.video"},
+        {"id": "synchronizer.troubleshooting", "titles": {"pt-BR": "Resolver análise inconclusiva ou falha de saída", "en": "Resolve inconclusive analysis or output errors"}, "anchor": "synchronizer.troubleshooting"}
+      ]
+    },
+    {
+      "id": "batch",
+      "titles": {"pt-BR": "Sincronização em lote", "en": "Batch synchronization"},
+      "pages": {"pt-BR": "pt-BR/batch.html", "en": "en/batch.html"},
+      "icon": "film",
+      "sections": [
+        {"id": "batch.pairing", "titles": {"pt-BR": "Montar e revisar a fila", "en": "Build and review the queue"}, "anchor": "batch.pairing"},
+        {"id": "batch.analysis", "titles": {"pt-BR": "Analisar e conferir os resultados", "en": "Analyze and review results"}, "anchor": "batch.analysis"},
+        {"id": "batch.output", "titles": {"pt-BR": "Sincronizar os pares ativos", "en": "Synchronize active pairs"}, "anchor": "batch.output"},
+        {"id": "batch.projects", "titles": {"pt-BR": "Projetos JSON e relatório CSV", "en": "JSON projects and CSV reports"}, "anchor": "batch.projects"}
+      ]
+    },
+    {
+      "id": "extraction",
+      "titles": {"pt-BR": "Extração de trilhas", "en": "Track extraction"},
+      "pages": {"pt-BR": "pt-BR/extraction.html", "en": "en/extraction.html"},
+      "icon": "report",
+      "sections": [
+        {"id": "extraction.inventory", "titles": {"pt-BR": "Carregar arquivos e escolher trilhas", "en": "Load files and select tracks"}, "anchor": "extraction.inventory"},
+        {"id": "extraction.filters", "titles": {"pt-BR": "Selecionar por idioma e propriedades", "en": "Select by language and properties"}, "anchor": "extraction.filters"},
+        {"id": "extraction.formats", "titles": {"pt-BR": "Formatos, motores e arquivos de saída", "en": "Formats, engines, and output files"}, "anchor": "extraction.formats"}
+      ]
+    },
+    {
+      "id": "diagnostics",
+      "titles": {"pt-BR": "Lip-Sync e Log de Eventos", "en": "Lip-Sync and Event Log"},
+      "pages": {"pt-BR": "pt-BR/diagnostics.html", "en": "en/diagnostics.html"},
+      "icon": "report",
+      "sections": [
+        {"id": "diagnostics.lipsync", "titles": {"pt-BR": "Consultar os limiares de Lip-Sync", "en": "Consult Lip-Sync thresholds"}, "anchor": "diagnostics.lipsync"},
+        {"id": "diagnostics.log", "titles": {"pt-BR": "Ler o Log de Eventos e o histórico", "en": "Read the Event Log and saved history"}, "anchor": "diagnostics.log"}
+      ]
+    },
+    {
+      "id": "advanced-analyses",
+      "titles": {"pt-BR": "Análises avançadas", "en": "Advanced analyses"},
+      "pages": {"pt-BR": "pt-BR/advanced-analyses.html", "en": "en/advanced-analyses.html"},
+      "icon": "audio-waveform",
+      "sections": [
+        {
+          "id": "introduction.temporal",
+          "titles": {"pt-BR": "Análise Temporal", "en": "Temporal Analysis"},
+          "pages": {"pt-BR": "pt-BR/introduction-temporal.html", "en": "en/introduction-temporal.html"},
+          "icon": "sync_temporal"
+        },
+        {
+          "id": "introduction.segmented",
+          "titles": {"pt-BR": "Análise Segmentada", "en": "Segmented Analysis"},
+          "pages": {"pt-BR": "pt-BR/introduction-segmented.html", "en": "en/introduction-segmented.html"},
+          "icon": "sync_segmented"
+        },
+        {
+          "id": "getting-started.thresholds",
+          "titles": {"pt-BR": "Configurar a variação mínima", "en": "Set the minimum variation"},
+          "anchor": "getting-started.thresholds"
+        },
+        {
+          "id": "getting-started.analysis",
+          "titles": {"pt-BR": "Iniciar e conferir a análise", "en": "Run and review the analysis"},
+          "anchor": "getting-started.analysis"
+        },
+        {
+          "id": "getting-started.speed",
+          "titles": {"pt-BR": "Diagnóstico de velocidade", "en": "Diagnose a speed difference"},
+          "anchor": "getting-started.speed"
+        },
+        {
+          "id": "interface",
+          "titles": {"pt-BR": "Conhecendo a interface", "en": "Review interface"},
+          "pages": {"pt-BR": "pt-BR/interface.html", "en": "en/interface.html"},
+          "icon": "fullscreen",
+          "sections": [
+            {
+              "id": "interface.layout",
+              "titles": {"pt-BR": "Painéis e controles", "en": "Review panels and controls"},
+              "anchor": "interface.layout"
+            },
+            {
+              "id": "interface.window",
+              "titles": {"pt-BR": "Ajustar a janela e os painéis", "en": "Resize the window and panels"},
+              "anchor": "interface.window"
+            }
+          ]
+        },
+        {
+          "id": "player",
+          "titles": {"pt-BR": "Player de vídeo", "en": "Video player"},
+          "pages": {"pt-BR": "pt-BR/player.html", "en": "en/player.html"},
+          "icon": "play",
+          "sections": [
+            {
+              "id": "player.playback",
+              "titles": {"pt-BR": "Reproduzir e pausar", "en": "Play and pause"},
+              "anchor": "player.playback"
+            },
+            {
+              "id": "player.timeline",
+              "titles": {"pt-BR": "Barra de progresso", "en": "Seek on the timeline"},
+              "anchor": "player.timeline"
+            },
+            {
+              "id": "player.time",
+              "titles": {"pt-BR": "Quadro e Timestamp", "en": "Choose a frame or time"},
+              "anchor": "player.time"
+            },
+            {
+              "id": "player.steps",
+              "titles": {"pt-BR": "Passos e saltos", "en": "Step backward or forward"},
+              "anchor": "player.steps"
+            },
+            {
+              "id": "player.loop",
+              "titles": {"pt-BR": "Repetir um trecho com Loop", "en": "Repeat a section with Loop"},
+              "anchor": "player.loop"
+            },
+            {
+              "id": "player.audio",
+              "titles": {"pt-BR": "Fonte de áudio e volume", "en": "Choose audio and adjust volume"},
+              "anchor": "player.audio"
+            },
+            {
+              "id": "player.pause-magnet",
+              "titles": {"pt-BR": "Ímã de pausas", "en": "Snap a break with the pause magnet"},
+              "anchor": "player.pause-magnet"
+            },
+            {
+              "id": "player.video",
+              "titles": {"pt-BR": "Recolher vídeo e tela cheia", "en": "Collapse video or enter fullscreen"},
+              "anchor": "player.video"
+            },
+            {
+              "id": "player.backend",
+              "titles": {"pt-BR": "FFmpeg e MPV", "en": "Identify the active player"},
+              "anchor": "player.backend"
+            }
+          ]
+        },
+        {
+          "id": "waveforms",
+          "titles": {"pt-BR": "Waveforms", "en": "Waveforms"},
+          "pages": {"pt-BR": "pt-BR/waveforms.html", "en": "en/waveforms.html"},
+          "icon": "wave_height",
+          "sections": [
+            {
+              "id": "waveforms.original",
+              "titles": {"pt-BR": "Áudio original", "en": "Original audio"},
+              "pages": {"pt-BR": "pt-BR/waveforms-original.html", "en": "en/waveforms-original.html"}
+            },
+            {
+              "id": "waveforms.adjusted",
+              "titles": {"pt-BR": "Dublagem ajustada", "en": "Adjusted dub"},
+              "pages": {"pt-BR": "pt-BR/waveforms-adjusted.html", "en": "en/waveforms-adjusted.html"}
+            },
+            {
+              "id": "waveforms.labels",
+              "titles": {"pt-BR": "Cores e marcas-d'água", "en": "Colors and watermarks"},
+              "anchor": "waveforms.labels"
+            },
+            {
+              "id": "waveforms.gain",
+              "titles": {"pt-BR": "Altura da onda", "en": "Adjust waveform height"},
+              "anchor": "waveforms.gain"
+            },
+            {
+              "id": "waveforms.zoom",
+              "titles": {"pt-BR": "Zoom e navegação", "en": "Zoom and navigation"},
+              "pages": {"pt-BR": "pt-BR/waveforms-zoom.html", "en": "en/waveforms-zoom.html"},
+              "sections": [
+                {
+                  "id": "waveforms.zoom-indicator",
+                  "titles": {"pt-BR": "Indicador de zoom", "en": "Read the zoom indicator"},
+                  "anchor": "waveforms.zoom-indicator"
+                },
+                {
+                  "id": "waveforms.pan",
+                  "titles": {"pt-BR": "Percorrer a régua", "en": "Pan without changing zoom"},
+                  "anchor": "waveforms.pan"
+                }
+              ]
+            },
+            {
+              "id": "waveforms.needle",
+              "titles": {"pt-BR": "Agulha e busca", "en": "Move the playhead and check a section"},
+              "anchor": "waveforms.needle"
+            },
+            {
+              "id": "waveforms.markers",
+              "titles": {"pt-BR": "Marcadores de revisão", "en": "Read markers and indicators"},
+              "anchor": "waveforms.markers"
+            },
+            {
+              "id": "waveforms.resize",
+              "titles": {"pt-BR": "Exibir e redimensionar", "en": "Show and resize tracks"},
+              "anchor": "waveforms.resize"
+            }
+          ]
+        },
+        {
+          "id": "checkpoints",
+          "titles": {"pt-BR": "Tabela de checkpoints", "en": "Checkpoint table"},
+          "pages": {"pt-BR": "pt-BR/checkpoints.html", "en": "en/checkpoints.html"},
+          "icon": "report",
+          "sections": [
+            {
+              "id": "checkpoints.overview",
+              "titles": {"pt-BR": "Exibir e selecionar", "en": "Show and select"},
+              "anchor": "checkpoints.overview"
+            },
+            {
+              "id": "checkpoints.number",
+              "titles": {"pt-BR": "Nº e marcação Manual", "en": "Number and Manual marker"},
+              "anchor": "checkpoints.number"
+            },
+            {
+              "id": "checkpoints.enabled",
+              "titles": {"pt-BR": "Marcar checkpoints", "en": "Check checkpoints"},
+              "anchor": "checkpoints.enabled"
+            },
+            {
+              "id": "checkpoints.remove",
+              "titles": {"pt-BR": "Remover uma quebra", "en": "Remove a break"},
+              "anchor": "checkpoints.remove"
+            },
+            {
+              "id": "checkpoints.dub-cut",
+              "titles": {"pt-BR": "Corte na dublagem", "en": "Dubbing cut"},
+              "anchor": "checkpoints.dub-cut"
+            },
+            {
+              "id": "checkpoints.table-gestures",
+              "titles": {"pt-BR": "Gestos na tabela", "en": "Table gestures"},
+              "anchor": "checkpoints.table-gestures"
+            },
+            {
+              "id": "checkpoints.columns",
+              "titles": {"pt-BR": "Redimensionar colunas", "en": "Resize columns"},
+              "anchor": "checkpoints.columns"
+            },
+            {
+              "id": "checkpoints.reference-time",
+              "titles": {"pt-BR": "Vídeo referência", "en": "Reference video"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-edicao.html", "en": "en/checkpoints-edicao.html"},
+              "anchor": "checkpoints.reference-time"
+            },
+            {
+              "id": "checkpoints.correction",
+              "titles": {"pt-BR": "Correção em milissegundos", "en": "Correction in milliseconds"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-edicao.html", "en": "en/checkpoints-edicao.html"},
+              "anchor": "checkpoints.correction"
+            },
+            {
+              "id": "checkpoints.numeric",
+              "titles": {"pt-BR": "Editar horários e valores", "en": "Edit times and values"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-edicao.html", "en": "en/checkpoints-edicao.html"},
+              "anchor": "checkpoints.numeric"
+            },
+            {
+              "id": "checkpoints.sync",
+              "titles": {"pt-BR": "Sincronia", "en": "Sync"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-edicao.html", "en": "en/checkpoints-edicao.html"},
+              "anchor": "checkpoints.sync"
+            },
+            {
+              "id": "checkpoints.compare",
+              "titles": {"pt-BR": "Comparar na Segmentada", "en": "Compare in Segmented"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-edicao.html", "en": "en/checkpoints-edicao.html"},
+              "anchor": "checkpoints.compare"
+            },
+            {
+              "id": "checkpoints.smart-sync",
+              "titles": {"pt-BR": "SmartSync", "en": "SmartSync"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-edicao.html", "en": "en/checkpoints-edicao.html"},
+              "anchor": "checkpoints.smart-sync"
+            },
+            {
+              "id": "checkpoints.move",
+              "titles": {"pt-BR": "Mover áudio", "en": "Move audio"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-edicao.html", "en": "en/checkpoints-edicao.html"},
+              "anchor": "checkpoints.move"
+            },
+            {
+              "id": "checkpoints.temporal-loop",
+              "titles": {"pt-BR": "Loop da Temporal", "en": "Loop in Temporal"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-motores.html", "en": "en/checkpoints-motores.html"},
+              "anchor": "checkpoints.temporal-loop"
+            },
+            {
+              "id": "checkpoints.segmented-fill",
+              "titles": {"pt-BR": "Preencher na Segmentada", "en": "Fill in Segmented"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-motores.html", "en": "en/checkpoints-motores.html"},
+              "anchor": "checkpoints.segmented-fill"
+            },
+            {
+              "id": "checkpoints.segmented-section",
+              "titles": {"pt-BR": "Trecho", "en": "Section"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-motores.html", "en": "en/checkpoints-motores.html"},
+              "anchor": "checkpoints.segmented-section"
+            },
+            {
+              "id": "checkpoints.detected-break",
+              "titles": {"pt-BR": "Quebra detectada", "en": "Detected break"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-motores.html", "en": "en/checkpoints-motores.html"},
+              "anchor": "checkpoints.detected-break"
+            },
+            {
+              "id": "checkpoints.detected-offset",
+              "titles": {"pt-BR": "Defasagem", "en": "Offset"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-motores.html", "en": "en/checkpoints-motores.html"},
+              "anchor": "checkpoints.detected-offset"
+            },
+            {
+              "id": "checkpoints.refine",
+              "titles": {"pt-BR": "Refinar no vídeo", "en": "Refine in video"},
+              "pages": {"pt-BR": "pt-BR/checkpoints-motores.html", "en": "en/checkpoints-motores.html"},
+              "anchor": "checkpoints.refine"
+            }
+          ]
+        },
+        {
+          "id": "correction",
+          "titles": {"pt-BR": "Correção de sincronia", "en": "Sync correction"},
+          "pages": {"pt-BR": "pt-BR/correction.html", "en": "en/correction.html"},
+          "icon": "insert_break",
+          "sections": [
+            {
+              "id": "correction.scope",
+              "titles": {"pt-BR": "Alcance de uma correção", "en": "Correction range"},
+              "anchor": "correction.scope"
+            },
+            {
+              "id": "correction.red-block",
+              "titles": {"pt-BR": "Arrastar o bloco vermelho", "en": "Drag the red block"},
+              "anchor": "correction.red-block"
+            },
+            {
+              "id": "correction.block-reset",
+              "titles": {"pt-BR": "Restaurar posição ou correção", "en": "Restore a block"},
+              "anchor": "correction.block-reset"
+            },
+            {
+              "id": "correction.scissors",
+              "titles": {"pt-BR": "Ler as tesouras", "en": "Read scissors indicators"},
+              "anchor": "correction.scissors"
+            },
+            {
+              "id": "correction.insert-break",
+              "titles": {"pt-BR": "Inserir quebra", "en": "Insert a break"},
+              "anchor": "correction.insert-break"
+            },
+            {
+              "id": "correction.fill",
+              "titles": {"pt-BR": "Preencher tempo acrescentado", "en": "Fill added time"},
+              "anchor": "correction.fill"
+            },
+            {
+              "id": "smart-sync.execute",
+              "titles": {"pt-BR": "Executar o SmartSync", "en": "Run SmartSync"},
+              "anchor": "smart-sync.execute"
+            },
+            {
+              "id": "smart-sync.status",
+              "titles": {"pt-BR": "Resultado do SmartSync", "en": "SmartSync results"},
+              "anchor": "smart-sync.status"
+            },
+            {
+              "id": "smart-sync.limits",
+              "titles": {"pt-BR": "Limites do SmartSync", "en": "SmartSync limits"},
+              "anchor": "smart-sync.limits"
+            }
+          ]
+        },
+        {
+          "id": "move-audio",
+          "titles": {"pt-BR": "Mover áudio", "en": "Move audio"},
+          "pages": {"pt-BR": "pt-BR/move-audio.html", "en": "en/move-audio.html"},
+          "icon": "move_audio",
+          "sections": [
+            {
+              "id": "move-audio.mode",
+              "titles": {"pt-BR": "Ativar e arrastar", "en": "Enable and drag"},
+              "anchor": "move-audio.mode"
+            },
+            {
+              "id": "move-audio.initial",
+              "titles": {"pt-BR": "Trecho inicial", "en": "Initial interval"},
+              "anchor": "move-audio.initial"
+            },
+            {
+              "id": "move-audio.whole",
+              "titles": {"pt-BR": "Áudio inteiro", "en": "Entire audio"},
+              "anchor": "move-audio.whole"
+            },
+            {
+              "id": "move-audio.values",
+              "titles": {"pt-BR": "Editar o deslocamento em ms", "en": "Edit the move in milliseconds"},
+              "anchor": "move-audio.values"
+            }
+          ]
+        },
+        {
+          "id": "history",
+          "titles": {"pt-BR": "Histórico e restauração", "en": "History and restoration"},
+          "pages": {"pt-BR": "pt-BR/history.html", "en": "en/history.html"},
+          "icon": "undo",
+          "sections": [
+            {
+              "id": "history.undo",
+              "titles": {"pt-BR": "Desfazer", "en": "Undo"},
+              "anchor": "history.undo"
+            },
+            {
+              "id": "history.redo",
+              "titles": {"pt-BR": "Refazer", "en": "Redo"},
+              "anchor": "history.redo"
+            },
+            {
+              "id": "history.restore",
+              "titles": {"pt-BR": "Restaurar checkpoints", "en": "Restore checkpoints"},
+              "anchor": "history.restore"
+            },
+            {
+              "id": "history.segmented-restore",
+              "titles": {"pt-BR": "Restaurar correção na Segmentada", "en": "Restore correction"},
+              "anchor": "history.segmented-restore"
+            }
+          ]
+        },
+        {
+          "id": "results",
+          "titles": {"pt-BR": "Gráficos e resultados", "en": "Charts and results"},
+          "pages": {"pt-BR": "pt-BR/results.html", "en": "en/results.html"},
+          "icon": "report",
+          "sections": [
+            {
+              "id": "results.temporal",
+              "titles": {"pt-BR": "Resultado da Análise Temporal", "en": "Temporal Analysis result"},
+              "anchor": "results.temporal"
+            },
+            {
+              "id": "results.segmented",
+              "titles": {"pt-BR": "Gráfico da Análise Segmentada", "en": "Segmented Analysis chart"},
+              "anchor": "results.segmented"
+            },
+            {
+              "id": "results.segmented-report",
+              "titles": {"pt-BR": "Relatório da Segmentada", "en": "Segmented report"},
+              "anchor": "results.segmented-report"
+            },
+            {
+              "id": "results.speed",
+              "titles": {"pt-BR": "Velocidade, FPS e deriva", "en": "Speed, FPS and drift"},
+              "anchor": "results.speed"
+            }
+          ]
+        },
+        {
+          "id": "projects",
+          "titles": {"pt-BR": "Gerenciamento de projetos", "en": "Projects"},
+          "pages": {"pt-BR": "pt-BR/projects.html", "en": "en/projects.html"},
+          "icon": "open",
+          "sections": [
+            {
+              "id": "projects.export",
+              "titles": {"pt-BR": "Exportar um projeto", "en": "Export a project"},
+              "anchor": "projects.export"
+            },
+            {
+              "id": "projects.import",
+              "titles": {"pt-BR": "Importar um projeto", "en": "Import a project"},
+              "anchor": "projects.import"
+            }
+          ]
+        },
+        {
+          "id": "output",
+          "titles": {"pt-BR": "Sincronização final", "en": "Final synchronization"},
+          "pages": {"pt-BR": "pt-BR/output.html", "en": "en/output.html"},
+          "icon": "play",
+          "sections": [
+            {
+              "id": "output.review",
+              "titles": {"pt-BR": "Conferir antes de gerar", "en": "Check before generating"},
+              "anchor": "output.review"
+            },
+            {
+              "id": "output.audio-video",
+              "titles": {"pt-BR": "Sincronizar vídeo ou áudio", "en": "Sync video or audio"},
+              "anchor": "output.audio-video"
+            },
+            {
+              "id": "output.copy-reencode",
+              "titles": {"pt-BR": "Cópia e recodificação", "en": "Copying and re-encoding"},
+              "anchor": "output.copy-reencode"
+            },
+            {
+              "id": "output.errors",
+              "titles": {"pt-BR": "Erros e cancelamento", "en": "Errors and cancellation"},
+              "anchor": "output.errors"
+            }
+          ]
+        },
+        {
+          "id": "tutorials",
+          "titles": {"pt-BR": "Tutoriais práticos", "en": "Practical tutorials"},
+          "pages": {"pt-BR": "pt-BR/tutorials.html", "en": "en/tutorials.html"},
+          "icon": "play",
+          "sections": [
+            {
+              "id": "tutorials.practice",
+              "titles": {"pt-BR": "Revisar a dublagem do diagnóstico à saída", "en": "Review a dub"},
+              "anchor": "tutorials.practice"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shortcuts",
+      "titles": {"pt-BR": "Atalhos de teclado e ajuda contextual", "en": "Keyboard shortcuts and contextual help"},
+      "pages": {"pt-BR": "pt-BR/shortcuts.html", "en": "en/shortcuts.html"},
+      "icon": "open",
+      "sections": [
+        {
+          "id": "shortcuts.reference",
+          "titles": {"pt-BR": "Referência dos atalhos", "en": "Shortcut reference"},
+          "anchor": "shortcuts.reference"
+        },
+        {
+          "id": "shortcuts.context-help",
+          "titles": {"pt-BR": "Ajuda contextual", "en": "Contextual help"},
+          "anchor": "shortcuts.context-help"
+        }
+      ]
+    },
+    {
+      "id": "faq",
+      "titles": {"pt-BR": "Perguntas frequentes", "en": "Frequently asked questions"},
+      "pages": {"pt-BR": "pt-BR/faq.html", "en": "en/faq.html"},
+      "icon": "report",
+      "sections": [
+        {
+          "id": "faq.troubleshooting",
+          "titles": {"pt-BR": "Resolver problemas na revisão", "en": "Troubleshoot a review"},
+          "anchor": "faq.troubleshooting"
+        }
+      ]
+    }
+  ],
+  "images": {
+    "app-analysis-result": "images/app-analysis-result.png",
+    "app-audio-offset": "images/app-audio-offset.png",
+    "app-auxiliary": "images/app-auxiliary.png",
+    "app-batch": "images/app-batch.png",
+    "app-batch-menu": "images/app-batch-menu.png",
+    "app-extraction": "images/app-extraction.png",
+    "app-extraction-menu": "images/app-extraction-menu.png",
+    "app-lipsync": "images/app-lipsync.png",
+    "app-log": "images/app-log.png",
+    "app-settings": "images/app-settings.png",
+    "app-synchronizer": "images/app-synchronizer.png",
+    "analysis-limits": "images/analysis-limits.png",
+    "audio-source": "images/audio-source.png",
+    "checkpoint-actions": "images/checkpoint-actions.png",
+    "checkpoint-editor": "images/checkpoint-editor.png",
+    "checkpoints": "images/checkpoints.png",
+    "context-hint": "images/context-hint.png",
+    "fill-controls": "images/fill-controls.png",
+    "fill-row-menu": "images/fill-row-menu.png",
+    "frame-steps": "images/frame-steps.png",
+    "initial-interval": "images/initial-interval.png",
+    "insert-break": "images/insert-break.png",
+    "keyboard-shortcuts": "images/keyboard-shortcuts.png",
+    "level-and-volume": "images/level-and-volume.png",
+    "loop-button": "images/loop-button.png",
+    "loop-range": "images/loop-range.png",
+    "move-audio": "images/move-audio.png",
+    "move-editor": "images/move-editor.png",
+    "negative-checkpoint": "images/negative-checkpoint.png",
+    "output-mode": "images/output-mode.png",
+    "pause-magnet": "images/pause-magnet.png",
+    "player": "images/player.png",
+    "project-menu": "images/project-menu.png",
+    "red-block": "images/red-block.png",
+    "restore-correction": "images/restore-correction.png",
+    "restore-segmented": "images/restore-segmented.png",
+    "restore-temporal": "images/restore-temporal.png",
+    "review-footer": "images/review-footer.png",
+    "segment-compare": "images/segment-compare.png",
+    "segmented-chart": "images/segmented-chart.png",
+    "smartsync-row": "images/smartsync-row.png",
+    "smartsync-running": "images/smartsync-running.png",
+    "source-cards": "images/source-cards.png",
+    "speed-report": "images/speed-report.png",
+    "synchronize-menu": "images/synchronize-menu.png",
+    "sync-offsets-en": "images/sync-offsets-en.png",
+    "sync-offsets-pt-br": "images/sync-offsets-pt-br.png",
+    "temporal-chart": "images/temporal-chart.png",
+    "temporal-loop": "images/temporal-loop.png",
+    "time-controls": "images/time-controls.png",
+    "time-mode": "images/time-mode.png",
+    "track-selection": "images/track-selection.png",
+    "waveform-gain": "images/waveform-gain.png",
+    "waveforms": "images/waveforms.png",
+    "zoom-indicator": "images/zoom-indicator.png"
+  }
+}

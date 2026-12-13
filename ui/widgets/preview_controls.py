@@ -1,12 +1,15 @@
 """Controles do player com ícones vetoriais nas cores do tema."""
 
+from functools import lru_cache
+
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QLabel, QPushButton, QSizePolicy, QStyle,
     QStyleOptionToolButton, QToolButton,
 )
 
+from ui.styles import BUTTON_PRESS_OFFSET, obter_estilo_pressao_botao
 
 PREVIEW_BUTTON_HEIGHT = 28
 
@@ -57,6 +60,8 @@ class PreviewSettingsButton(QToolButton):
         # adicional de espaço que o estilo nativo faz para menus reais.
         text_rect = QRect(6, 1, max(0, area.left() - 11), self.height() - 2)
         group = QPalette.ColorGroup.Active if self.isEnabled() else QPalette.ColorGroup.Disabled
+        if self.isDown():
+            painter.translate(0, BUTTON_PRESS_OFFSET)
         painter.setPen(button_option.palette.color(group, QPalette.ColorRole.ButtonText))
         painter.setFont(button_option.font)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
@@ -157,6 +162,62 @@ def _draw_symbol(painter, action, color):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(color))
         painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+    elif action == "scissors":
+        # Mesma grade de 24 px e traço arredondado dos ícones do player.
+        painter.drawEllipse(QRectF(3, 3, 6, 6))
+        painter.drawEllipse(QRectF(3, 15, 6, 6))
+        painter.drawLine(QPointF(8.1, 8.1), QPointF(21, 21))
+        painter.drawLine(QPointF(8.1, 15.9), QPointF(21, 3))
+    elif action == "smart_sync":
+        painter.drawLine(QPointF(4, 20), QPointF(16, 8))
+        painter.drawLine(QPointF(12, 12), QPointF(15, 15))
+        painter.drawLine(QPointF(15, 15), QPointF(6, 23))
+        painter.drawLine(QPointF(6, 23), QPointF(4, 20))
+        for x, y, size in ((8, 6, 2.5), (19, 4, 2.5), (20, 14, 2.)):
+            painter.drawLine(QPointF(x - size, y), QPointF(x + size, y))
+            painter.drawLine(QPointF(x, y - size), QPointF(x, y + size))
+    elif action.startswith("smart_sync_spin_"):
+        phase = int(action.removeprefix("smart_sync_spin_"))
+        painter.drawArc(QRectF(5, 5, 14, 14), phase * 30 * 16, 248 * 16)
+    elif action == "trash":
+        painter.drawLine(QPointF(4, 7), QPointF(20, 7))
+        painter.drawPolyline(QPolygonF([QPointF(9, 7), QPointF(9, 3),
+                                       QPointF(15, 3), QPointF(15, 7)]))
+        painter.drawPolyline(QPolygonF([QPointF(6, 7), QPointF(7, 21),
+                                       QPointF(17, 21), QPointF(18, 7)]))
+        for x in (10, 14):
+            painter.drawLine(QPointF(x, 11), QPointF(x, 17))
+    elif action == "power":
+        painter.drawArc(QRectF(4, 4, 16, 16), 135 * 16, 270 * 16)
+        painter.drawLine(QPointF(12, 3), QPointF(12, 11))
+    elif action == "insert_break":
+        painter.drawLine(QPointF(12, 21), QPointF(12, 12))
+        for x, direction in ((4, 1), (20, -1)):
+            painter.drawLine(QPointF(12, 12), QPointF(x, 4))
+            painter.drawPolyline(QPolygonF([
+                QPointF(x, 9), QPointF(x, 4), QPointF(x + direction * 5, 4)]))
+    elif action == "move_audio":
+        painter.drawLine(QPointF(3.5, 12), QPointF(20.5, 12))
+        for x, direction in ((3.5, 1), (20.5, -1)):
+            painter.drawPolyline(QPolygonF([
+                QPointF(x + direction * 4.5, 7.5), QPointF(x, 12),
+                QPointF(x + direction * 4.5, 16.5)]))
+    elif action == "remove":
+        pen = painter.pen()
+        pen.setWidthF(2.6)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(6, 6), QPointF(18, 18))
+        painter.drawLine(QPointF(18, 6), QPointF(6, 18))
+    elif action in ("undo", "redo"):
+        if action == "redo":
+            painter.translate(24, 0)
+            painter.scale(-1, 1)
+        arrow = QPainterPath(QPointF(4, 9))
+        arrow.lineTo(14, 9)
+        arrow.cubicTo(22, 9, 22, 19, 14, 19)
+        arrow.lineTo(10, 19)
+        painter.drawPath(arrow)
+        painter.drawPolyline(QPolygonF([QPointF(9, 4), QPointF(4, 9), QPointF(9, 14)]))
     elif action == "volume":
         painter.drawPolygon(QPolygonF([QPointF(3, 9), QPointF(7, 9), QPointF(12, 5),
                                       QPointF(12, 19), QPointF(7, 15), QPointF(3, 15)]))
@@ -174,6 +235,19 @@ def _draw_symbol(painter, action, color):
         painter.drawArc(QRectF(4, 4, 16, 16), 180 * 16, 150 * 16)
         painter.drawPolyline(QPolygonF([QPointF(16.5, 8.5), QPointF(20, 12), QPointF(23, 8.5)]))
         painter.drawPolyline(QPolygonF([QPointF(1, 15.5), QPointF(4, 12), QPointF(7.5, 15.5)]))
+    elif action == "magnet":
+        magnet = QPainterPath(QPointF(4, 4))
+        magnet.lineTo(4, 12)
+        magnet.cubicTo(4, 23, 20, 23, 20, 12)
+        magnet.lineTo(20, 4)
+        magnet.lineTo(15, 4)
+        magnet.lineTo(15, 12)
+        magnet.cubicTo(15, 16, 9, 16, 9, 12)
+        magnet.lineTo(9, 4)
+        magnet.closeSubpath()
+        painter.drawPath(magnet)
+        for x in (4, 15):
+            painter.drawLine(QPointF(x, 9), QPointF(x + 5, 9))
     elif action in ("zoom_in", "zoom_out"):
         painter.drawEllipse(QRectF(3, 3, 13, 13))
         painter.drawLine(QPointF(14.5, 14.5), QPointF(21, 21))
@@ -219,21 +293,73 @@ def _draw_symbol(painter, action, color):
         raise ValueError(f"Ícone de prévia desconhecido: {action}")
 
 
+def draw_preview_symbol(painter, action, color, rect):
+    """Desenha um ícone dos controles em uma área lógica, inclusive em HiDPI."""
+    side = min(rect.width(), rect.height())
+    if side <= 0:
+        return
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(rect.center().x() - side / 2, rect.center().y() - side / 2)
+        painter.scale(side / 24, side / 24)
+        _draw_symbol(painter, action, color)
+    finally:
+        painter.restore()
+
+
+def _symbol_pixmap(action, color, scale):
+    side = round(24 * scale)
+    pixmap = QPixmap(side, side)
+    pixmap.setDevicePixelRatio(scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _draw_symbol(painter, action, color)
+    finally:
+        painter.end()
+    return pixmap
+
+
+def move_audio_cursor(color, outline, scale):
+    """Cursor horizontal com pontas cheias e haste fina, como no divisor."""
+    side = round(20 * scale)
+    pixmap = QPixmap(side, side)
+    pixmap.setDevicePixelRatio(scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    arrow = QPainterPath()
+    arrow.addPolygon(QPolygonF([
+        QPointF(1.5, 10.5), QPointF(6, 6.5), QPointF(6, 10),
+        QPointF(14, 10), QPointF(14, 6.5), QPointF(18.5, 10.5),
+        QPointF(14, 14.5), QPointF(14, 11), QPointF(6, 11), QPointF(6, 14.5),
+    ]))
+    arrow.closeSubpath()
+    pen = QPen(QColor(outline), 1.5)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter = QPainter(pixmap)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.strokePath(arrow, pen)
+        painter.fillPath(arrow, QColor(color))
+    finally:
+        painter.end()
+    return QCursor(pixmap, 10, 10)
+
+
 def _make_icon(action, color, disabled_color):
+    return QIcon(_cached_control_icon(action, QColor(color).rgba(), QColor(disabled_color).rgba()))
+
+
+@lru_cache(maxsize=192)
+def _cached_control_icon(action, color, disabled_color):
+    """Reutiliza os pixmaps nas três escalas por símbolo e cores RGBA."""
+    color, disabled_color = QColor.fromRgba(color), QColor.fromRgba(disabled_color)
     icon = QIcon()
     for mode, tint in ((QIcon.Mode.Normal, color), (QIcon.Mode.Active, color),
                        (QIcon.Mode.Disabled, disabled_color)):
         for scale in (1, 2, 3):
-            pixmap = QPixmap(24 * scale, 24 * scale)
-            pixmap.setDevicePixelRatio(scale)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pixmap)
-            try:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                _draw_symbol(painter, action, tint)
-            finally:
-                painter.end()
-            icon.addPixmap(pixmap, mode)
+            icon.addPixmap(_symbol_pixmap(action, tint, scale), mode)
     return icon
 
 
@@ -255,30 +381,40 @@ class PreviewControlIcon(QLabel):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             # A margem mantém os traços e as pontas das setas dentro do rótulo.
-            painter.translate(1, 1)
-            painter.scale((self.width() - 2) / 24, (self.height() - 2) / 24)
+            side = min(self.width(), self.height()) - 2
+            painter.translate((self.width() - side) / 2, (self.height() - side) / 2)
+            painter.scale(side / 24, side / 24)
             _draw_symbol(painter, self._control_action, color)
         finally:
             painter.end()
 
 
 class PreviewControlButton(QPushButton):
-    """Botão compacto; o texto da ação fica no tooltip e na acessibilidade."""
+    """Botão com ícone do player, com ou sem texto visível."""
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self._control_action = None
         self._control_icons = {}
         self._icon_hovered = False
+        self._compact_icon = True
         self.toggled.connect(self._refresh_icon)
 
-    def configure_icons(self, normal, hover, disabled):
+    def configure_icons(self, normal, hover, disabled, *, compact=None):
+        if compact is not None:
+            self._compact_icon = compact
         self._icon_colors = (normal, hover, disabled)
         self._control_icons.clear()
-        self.setIconSize(QSize(24, 24))
-        self.setFixedSize(40, PREVIEW_BUTTON_HEIGHT)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setStyleSheet("QPushButton { padding: 1px 4px; }")
+        if self._compact_icon:
+            self.setIconSize(QSize(24, 24))
+            self.setFixedSize(40, PREVIEW_BUTTON_HEIGHT)
+            self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.setStyleSheet(
+                "QPushButton { padding: 1px 4px; }"
+                + obter_estilo_pressao_botao("QPushButton", padding_vertical=1)
+            )
+        else:
+            self.setIconSize(QSize(20, 20))
 
     def set_control_action(self, action, description, tooltip=None):
         if action not in self._control_icons:
@@ -286,15 +422,23 @@ class PreviewControlButton(QPushButton):
             self._control_icons[action] = (_make_icon(action, normal, disabled),
                                            _make_icon(action, hover, disabled))
         self._control_action = action
-        self.setText("")
+        self.setText("" if self._compact_icon else description)
         self.setAccessibleName(description)
         self.setToolTip(description if tooltip is None else tooltip)
         self._refresh_icon()
 
     def _refresh_icon(self):
         if self._control_action is not None:
-            hover = (self._icon_hovered or self.isChecked()) and self.isEnabled()
+            hover = (self.isChecked() or (self._icon_hovered and not self.property("hoverSuppressed"))) and self.isEnabled()
             self.setIcon(self._control_icons[self._control_action][int(hover)])
+
+    def event(self, event):
+        result = super().event(event)
+        if (event.type() == QEvent.Type.DynamicPropertyChange
+                and event.propertyName() == b"hoverSuppressed"
+                and hasattr(self, "_control_action")):
+            self._refresh_icon()
+        return result
 
     def enterEvent(self, event):
         super().enterEvent(event)

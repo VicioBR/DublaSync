@@ -21,7 +21,7 @@ from uuid import uuid4
 from PySide6.QtCore import QThread, Signal
 from utils.mpv_settings import (
     MpvConfigurationError, resolve_mpv_library, validate_external_folder,
-    validate_mpv_library,
+    validate_mpv_library, replace_managed_installation,
 )
 from utils.mpv_texts import mtr
 
@@ -257,6 +257,7 @@ def download_windows_libmpv(destination: str | Path, progress=lambda text: None,
         except Exception:
             _remove_owned_directory(published, parent)
             raise
+    replace_managed_installation(parent, library)
     return library.parent
 
 

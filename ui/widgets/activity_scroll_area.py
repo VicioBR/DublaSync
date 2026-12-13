@@ -1,5 +1,8 @@
 """Barra de rolagem original com visibilidade temporária durante a navegação."""
 
+from weakref import ref
+
+from shiboken6 import isValid
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
@@ -7,6 +10,8 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox, QComboBox, QGraphicsOpacityEffect, QLineEdit,
     QScrollArea, QScrollBar, QWidget,
 )
+
+from ui.widgets.scroll_animation import SCROLL_INPUT_EVENTS, prepare_scroll_input, scroll_by, use_pixel_scrolling
 
 
 def _pointer_over_bar(bar):
@@ -32,20 +37,27 @@ class _ScrollbarActivity(QObject):
         bar.sliderReleased.connect(self.timer.start)
         self.hide()
 
+    def _is_live(self):
+        return all(isValid(obj) for obj in (self, self.area, self.bar, self.opacity, self.timer))
+
     def set_visible(self, visible):
+        if not self._is_live():
+            return
         self.opacity.setOpacity(1.0 if visible else 0.0)
         self.bar.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not visible)
 
     def hide(self):
+        if not self._is_live():
+            return
         self.timer.stop()
         self.set_visible(False)
 
     @Slot()
     @Slot(int, int)
     def sync_range(self, *args):
-        bar = getattr(self, "bar", None)
-        if bar is None:
+        if not self._is_live():
             return
+        bar = self.bar
         if bar.maximum() <= bar.minimum():
             self.hide()
 
@@ -53,6 +65,8 @@ class _ScrollbarActivity(QObject):
     @Slot(int)
     @Slot(int, int)
     def reveal(self, *args):
+        if not self._is_live():
+            return
         self.sync_range()
         policy = (self.area.horizontalScrollBarPolicy()
                   if self.bar.orientation() == Qt.Orientation.Horizontal
@@ -65,6 +79,8 @@ class _ScrollbarActivity(QObject):
 
     @Slot()
     def hide_after_activity(self):
+        if not self._is_live():
+            return
         if self.bar.isSliderDown() or self.bar.underMouse() or _pointer_over_bar(self.bar):
             self.timer.start()
         else:
@@ -89,6 +105,8 @@ class _HorizontalScrollbarActivity(_ScrollbarActivity):
         bar.rangeChanged.connect(self.reveal)
 
     def eventFilter(self, watched, event):
+        if not self._is_live() or not isValid(watched):
+            return False
         kind = event.type()
         if watched is self.area:
             if kind == QEvent.Type.Hide:
@@ -127,29 +145,59 @@ def install_horizontal_activity_scrollbar(area):
 class _ApplicationScrollbarActivity(QObject):
     """Encaminha a roda para a área de rolagem sob o mouse."""
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._installing = set()
+
+    @staticmethod
+    def existing_controller(area):
+        if not isValid(area) or isinstance(area, ActivityScrollArea):
+            return None
+        # Não consulte os filhos C++ na transição Hide: podem estar sendo
+        # destruídos. O controlador conhecido pertence à própria barra.
+        reference = getattr(area, "_vertical_activity_controller", None)
+        controller = reference() if reference is not None else None
+        return controller if controller is not None and isValid(controller) else None
+
     def controller(self, area):
-        saved_policy = getattr(area, "_hidden_vertical_scroll_policy", None)
-        if saved_policy is not None:
-            area.setVerticalScrollBarPolicy(saved_policy)
-            del area._hidden_vertical_scroll_policy
-        area.setMouseTracking(True)
-        area.viewport().setMouseTracking(True)
-        bar_container = area.verticalScrollBar().parentWidget()
-        if bar_container is not None:
-            bar_container.setMouseTracking(True)
-        # A análise temporal já possui seu próprio efeito de visibilidade.
-        # Não instalar dois efeitos na mesma barra.
-        if isinstance(area, ActivityScrollArea):
+        # Show e interação são os pontos de instalação. Não aloque efeitos
+        # gráficos durante Polish/Hide nem durante uma instalação reentrante.
+        if not isValid(area) or not area.isVisible() or id(area) in self._installing:
             return None
         bar = area.verticalScrollBar()
-        controller = getattr(bar, "_activity_controller", None)
-        if controller is None:
+        viewport = area.viewport()
+        if bar is None or viewport is None or not isValid(bar) or not isValid(viewport):
+            return None
+        controller = self.existing_controller(area)
+        if controller is not None and controller.bar is bar and controller._is_live():
+            return controller
+        if isinstance(area, ActivityScrollArea) and getattr(area, "_activity_tracking_ready", False):
+            return None
+        self._installing.add(id(area))
+        try:
+            saved_policy = getattr(area, "_hidden_vertical_scroll_policy", None)
+            if saved_policy is not None:
+                area.setVerticalScrollBarPolicy(saved_policy)
+                del area._hidden_vertical_scroll_policy
+            area.setMouseTracking(True)
+            viewport.setMouseTracking(True)
+            bar_container = bar.parentWidget()
+            if bar_container is not None and isValid(bar_container):
+                bar_container.setMouseTracking(True)
+            # ActivityScrollArea já possui o efeito próprio; mantenha apenas
+            # o mouse tracking usado para revelar seu indicador.
+            if isinstance(area, ActivityScrollArea):
+                area._activity_tracking_ready = True
+                return None
             controller = _ScrollbarActivity(area, bar)
             bar._activity_controller = controller
-        return controller
+            area._vertical_activity_controller = ref(controller)
+            return controller
+        finally:
+            self._installing.discard(id(area))
 
     def navigation_area(self, widget):
-        while isinstance(widget, QWidget):
+        while isinstance(widget, QWidget) and isValid(widget):
             if isinstance(widget, QAbstractScrollArea):
                 return widget
             if isinstance(widget, QScrollBar):
@@ -162,20 +210,23 @@ class _ApplicationScrollbarActivity(QObject):
         return None
 
     @staticmethod
-    def wheel_area(widget):
-        if not isinstance(widget, QWidget):
+    def wheel_area(widget, orientation):
+        if not isinstance(widget, QWidget) or not isValid(widget):
             return None
         window = widget.window()
-        while isinstance(widget, QWidget) and widget.window() is window:
+        while isinstance(widget, QWidget) and isValid(widget) and widget.window() is window:
             if isinstance(widget, QAbstractScrollArea):
-                bar = widget.verticalScrollBar()
-                if (widget.verticalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+                if orientation == Qt.Orientation.Horizontal:
+                    bar, policy = widget.horizontalScrollBar(), widget.horizontalScrollBarPolicy()
+                else:
+                    bar, policy = widget.verticalScrollBar(), widget.verticalScrollBarPolicy()
+                if (policy != Qt.ScrollBarPolicy.ScrollBarAlwaysOff
                         and bar.maximum() > bar.minimum()):
                     return widget
                 # Tabelas sem barra própria e áreas sem conteúdo excedente
                 # deixam a roda rolar o conteúdo da área externa.
             elif isinstance(widget, QScrollBar):
-                if widget.orientation() != Qt.Orientation.Vertical:
+                if widget.orientation() != orientation:
                     return None
             elif (isinstance(widget, (QAbstractSlider, QAbstractSpinBox, QComboBox))
                     or widget.property("checkpointLocalWheel")):
@@ -185,7 +236,7 @@ class _ApplicationScrollbarActivity(QObject):
 
     @staticmethod
     def hover_area(widget):
-        while isinstance(widget, QWidget):
+        while isinstance(widget, QWidget) and isValid(widget):
             if isinstance(widget, QAbstractScrollArea):
                 return widget
             widget = widget.parentWidget()
@@ -193,11 +244,21 @@ class _ApplicationScrollbarActivity(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        activity_events = (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.Enter,
+                           QEvent.Type.MouseMove, QEvent.Type.Wheel, QEvent.Type.KeyPress)
+        if kind not in activity_events and not (kind in SCROLL_INPUT_EVENTS and isinstance(watched, QScrollBar)):
+            return False
+        if not isValid(watched):
+            return False
+        if kind in SCROLL_INPUT_EVENTS and prepare_scroll_input(watched, event):
+            return True
+        if kind not in activity_events:
+            return False
         if isinstance(watched, QAbstractScrollArea):
-            if kind in (QEvent.Type.Show, QEvent.Type.Polish):
+            if kind == QEvent.Type.Show:
                 self.controller(watched)
             elif kind == QEvent.Type.Hide:
-                controller = self.controller(watched)
+                controller = self.existing_controller(watched)
                 if controller is not None:
                     controller.hide()
         if kind in (QEvent.Type.Enter, QEvent.Type.MouseMove) and isinstance(watched, QWidget):
@@ -212,28 +273,39 @@ class _ApplicationScrollbarActivity(QObject):
                         controller = self.controller(area)
                         if controller is not None:
                             controller.reveal()
-        if (kind == QEvent.Type.Wheel
-                and (event.angleDelta().y() or event.pixelDelta().y())
-                and not event.modifiers() & (Qt.KeyboardModifier.ControlModifier
-                                             | Qt.KeyboardModifier.ShiftModifier)):
-            area = self.wheel_area(watched)
+        if kind == QEvent.Type.Wheel and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            vertical = event.angleDelta().y() or event.pixelDelta().y()
+            horizontal = (event.angleDelta().x() or event.pixelDelta().x()
+                          or vertical and event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            direction = Qt.Orientation.Horizontal if horizontal else Qt.Orientation.Vertical
+            area = self.wheel_area(watched, direction) if horizontal or vertical else None
             if area is not None:
-                if isinstance(area, ActivityScrollArea):
+                if horizontal:
+                    bar = area.horizontalScrollBar()
+                    controller = getattr(bar, "_activity_controller", None)
+                    if controller is not None:
+                        controller.reveal()
+                elif isinstance(area, ActivityScrollArea):
+                    bar = area.verticalScrollBar()
                     area._reveal_indicator()
                 else:
+                    bar = area.verticalScrollBar()
                     controller = self.controller(area)
                     if controller is not None:
                         controller.reveal()
                 # O evento já encaminhado à barra segue pelo tratamento Qt.
                 # Isso evita reenviá-lo e rolar duas vezes ou entrar em recursão.
                 if not isinstance(watched, QScrollBar):
-                    QApplication.sendEvent(area.verticalScrollBar(), event)
+                    QApplication.sendEvent(bar, event)
                     return True
         if (kind == QEvent.Type.KeyPress
-                and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
+                and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                                    Qt.Key.Key_Home, Qt.Key.Key_End)
                 and event.modifiers() == Qt.KeyboardModifier.NoModifier):
             area = self.navigation_area(watched)
-            if area is not None:
+            if isinstance(area, ActivityScrollArea):
+                area._reveal_indicator()
+            elif area is not None:
                 controller = self.controller(area)
                 if controller is not None:
                     controller.reveal()
@@ -244,7 +316,8 @@ class _ValueWheelGuard(QObject):
     """Impede que a roda altere seletores e campos numéricos por acidente."""
 
     def eventFilter(self, watched, event):
-        if event.type() != QEvent.Type.Wheel or not isinstance(watched, QWidget):
+        if (event.type() != QEvent.Type.Wheel or not isinstance(watched, QWidget)
+                or not isValid(watched)):
             return False
         control = watched
         while isinstance(control, QWidget):
@@ -288,7 +361,8 @@ def install_activity_scrollbars(app=None):
         app._value_wheel_guard = wheel_guard
         app.installEventFilter(wheel_guard)
         for widget in app.allWidgets():
-            if isinstance(widget, QAbstractScrollArea):
+            if isinstance(widget, QAbstractScrollArea) and isValid(widget) and widget.isVisible():
+                use_pixel_scrolling(widget)
                 manager.controller(widget)
     return manager
 
@@ -349,9 +423,17 @@ class ActivityScrollArea(QScrollArea):
         self._sync_indicator()
 
     def hideEvent(self, event):
-        QApplication.instance().removeEventFilter(self)
-        self._hide_timer.stop()
-        self._set_indicator_visible(False)
+        app = QApplication.instance()
+        if app is not None and isValid(app):
+            app.removeEventFilter(self)
+        timer = getattr(self, "_hide_timer", None)
+        if timer is not None and isValid(timer):
+            timer.stop()
+        effect = getattr(self, "_bar_opacity", None)
+        if effect is not None and isValid(effect):
+            bar = self.verticalScrollBar()
+            if bar is not None and isValid(bar):
+                self._set_indicator_visible(False)
         super().hideEvent(event)
 
     def wheelEvent(self, event):
@@ -364,8 +446,14 @@ class ActivityScrollArea(QScrollArea):
             super().wheelEvent(event)
 
     def eventFilter(self, watched, event):
-        if not isinstance(watched, QWidget) or watched.window() is not self.window():
-            return super().eventFilter(watched, event)
+        if not isinstance(watched, QObject) or not isValid(watched) or not isValid(self):
+            return False
+        # QScrollArea tem seu próprio filtro para o viewport e o conteúdo.
+        # Objetos externos chegam somente pelo nosso filtro global.
+        local = watched is self or watched is self.viewport() or watched is self.widget()
+        if (event.type() != QEvent.Type.KeyPress or not isinstance(watched, QWidget)
+                or watched.window() is not self.window()):
+            return super().eventFilter(watched, event) if local else False
         if (event.type() == QEvent.Type.KeyPress
                 and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
                 and event.modifiers() == Qt.KeyboardModifier.NoModifier):
@@ -381,12 +469,12 @@ class ActivityScrollArea(QScrollArea):
                         # ao se propagar até a área de rolagem.
                         if watched is self or watched is self.viewport():
                             return True
-                        return super().eventFilter(watched, event)
+                        return super().eventFilter(watched, event) if local else False
                     focus = focus.parentWidget()
             bar = self.verticalScrollBar()
             if bar.maximum() > bar.minimum():
                 direction = -1 if event.key() == Qt.Key.Key_Up else 1
-                bar.setValue(bar.value() + direction * bar.singleStep())
+                scroll_by(bar, direction * bar.singleStep())
                 self._reveal_indicator()
                 return True
-        return super().eventFilter(watched, event)
+        return super().eventFilter(watched, event) if local else False

@@ -152,7 +152,8 @@ class AudioLevelMeter(QWidget):
 
     def set_colors(self, *, bg, fg, field, border):
         self.setStyleSheet(
-            f"QWidget#audioLevelMeter {{background:{bg}; border:1px solid {border}; border-radius:3px;}}"
+            f"QWidget#audioLevelMeter {{background:{bg}; border:1px solid {border}; "
+            "border-radius:3px; margin-top:3px;}"
             f"QWidget#audioLevelMeter QLabel {{color:{fg}; border:0;}}")
         self.bars.fg = QColor(fg)
         self.bars.field = QColor(field)

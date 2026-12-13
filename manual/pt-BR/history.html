@@ -1,0 +1,26 @@
+<h1>Histórico e restauração</h1>
+<p><img src="help-image:review-footer" width="820" alt="Rodapé com as ações de projeto, restauração, desfazer, refazer e sincronizar"></p>
+<p>No rodapé, <b>2</b> abre Restaurar, <b>3</b> é Desfazer e <b>4</b> é Refazer.</p>
+<ul><li><a href="#history.undo">Desfazer</a></li><li><a href="#history.redo">Refazer</a></li><li><a href="#history.restore">Restaurar checkpoints</a></li><li><a href="#history.segmented-restore">Restaurar correção na Segmentada</a></li></ul>
+
+<h2><a name="history.undo"></a>Desfazer</h2>
+<p>Clique em <b>Desfazer</b> ou pressione <kbd>Ctrl+Z</kbd> para voltar um passo. Recupere uma quebra removida, o preenchimento anterior ou uma correção antes do último ajuste confirmado. O botão fica indisponível no início do histórico ou se uma operação bloquear a revisão.</p>
+<p>Enquanto um editor ou arraste exibe uma prévia, <kbd>Esc</kbd> a descarta. O histórico recebe a alteração ao confirmar a célula ou soltar o arraste.</p>
+
+<h2><a name="history.redo"></a>Refazer</h2>
+<p>Clique em <b>Refazer</b> ou use <kbd>Ctrl+Y</kbd> ou <kbd>Ctrl+Shift+Z</kbd> para recuperar a próxima edição desfeita. Se você confirmar outra edição depois de desfazer, o histórico passa a seguir a nova sequência de ajustes.</p>
+
+<h2><a name="history.restore"></a>Restaurar checkpoints</h2>
+<p><img src="help-image:restore-temporal" width="244" alt="Menu Restaurar da Temporal"></p>
+<p class="figure-caption">Menu Restaurar da Temporal, com CheckPoint atual e Todos.</p>
+<p><img src="help-image:restore-segmented" width="320" alt="Menu Restaurar da Segmentada"></p>
+<p class="figure-caption">A Segmentada identifica as ações pelo ponto detectado.</p>
+
+<p>Selecione a linha e abra <b>Restaurar</b>. Use <b>CheckPoint atual</b> na Temporal ou <b>Restaurar ponto detectado</b> na Segmentada. O atalho padrão é <kbd>Ctrl+R</kbd>.</p>
+<p>Para restaurar todos, use <b>Todos</b> na Temporal ou <b>Restaurar todos os detectados</b> na Segmentada, ou pressione <kbd>Ctrl+Shift+R</kbd>. Confira as marcas e os valores recalculados. Para recuperar uma quebra manual removida, use <a href="#history.undo">Desfazer</a>.</p>
+
+<h2><a name="history.segmented-restore"></a>Restaurar correção na Segmentada</h2>
+<p><img src="help-image:restore-correction" width="215" alt="Botão Restaurar correção na Segmentada"></p>
+<p class="figure-caption">O botão fica no rodapé da revisão da Segmentada.</p>
+
+<p>Clique em <b>Restaurar correção</b> ou use <kbd>Ctrl+Alt+R</kbd>. Se houver checkpoints detectados removidos, o botão recupera um por vez, pela ordem das remoções, inclusive com a tabela vazia. Caso contrário, pode restaurar o valor da linha ativa. Confira a defasagem e a prévia.</p>

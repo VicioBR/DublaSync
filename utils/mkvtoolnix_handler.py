@@ -16,8 +16,8 @@ from typing import Optional, Sequence
 
 from PySide6.QtCore import QSettings, QThread, Signal
 from utils.translations import tr
-from utils.process_control import process_creationflags, run_streaming, terminate_process_async
-from utils.output_files import commit_output_file, remove_output_file, validate_output_file, working_output_path
+from utils.process_control import process_creationflags, run_cancellable, run_streaming, terminate_process_async
+from utils.output_files import commit_output_file, remove_output_file, validate_media_output, working_output_path
 
 
 SETTINGS_KEY = "mkvmerge_path"
@@ -173,13 +173,13 @@ def validar_mkvextract_configurado() -> MkvToolValidation:
 def identificar_mkv(executable_path: str, media_path: str) -> dict:
     """Versão pública da inspeção JSON para consumidores independentes."""
     try:
-        result = subprocess.run(
+        result = run_cancellable(
             [executable_path, "-J", media_path], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=60, check=False,
             creationflags=_creationflags(),
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Tempo limite ao identificar '{Path(media_path).name}'.") from exc
+        raise RuntimeError(tr("mkv_identify_timeout").format(value0=Path(media_path).name)) from exc
     except OSError as exc:
         raise RuntimeError(tr("mkv_identify_execute_error").format(value0=exc)) from exc
     if result.returncode != 0:
@@ -398,6 +398,7 @@ class MkvmergeWorker(QThread):
         self.stage_text = stage_text
         self.dubbed_audio_index = dubbed_audio_index
         self.subtitle_tracks = tuple(subtitle_tracks)
+        self.protected_sources = ()
         self._cancelled = False
         self.process: Optional[subprocess.Popen] = None
 
@@ -490,7 +491,11 @@ class MkvmergeWorker(QThread):
                 )
                 return
             try:
-                validate_output_file(working_output, tr("mkv_output_invalid"))
+                required = {"video": 1, "audio": 1}
+                if self.subtitle_tracks:
+                    required["subtitle"] = len(self.subtitle_tracks)
+                validate_media_output(working_output, tr("mkv_output_invalid"), required_streams=required,
+                                      cancel_check=lambda: self._cancelled)
             except RuntimeError:
                 self._emit_result(
                     success=False,
@@ -502,7 +507,12 @@ class MkvmergeWorker(QThread):
                 )
                 return
 
-            commit_output_file(working_output, self.output_path, tr("mkv_output_invalid"))
+            if self._cancelled:
+                raise InterruptedError()
+            commit_output_file(working_output, self.output_path, tr("mkv_output_invalid"),
+                               protected_sources=[self.guide_path, self.audio_path,
+                                                  *(track.path for track in self.subtitle_tracks),
+                                                  *self.protected_sources])
             self.progress.emit(self.stage_text, 100.0)
             self._emit_result(
                 success=True,

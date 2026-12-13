@@ -1,0 +1,24 @@
+<h1>Charts and results</h1>
+<p>The chart control is beside <b>CheckPoints</b> when a diagnosis is available. Press <kbd>Ctrl+Shift+G</kbd> to toggle the chart.</p>
+<p>In either chart, click the plot and scroll down to zoom out. You can continue beyond the full view. Measurements and checkpoints stay centered, and at maximum zoom out the horizontal distances are halved. When zoomed in, drag the plot to pan through time.</p>
+<ul><li><a href="#results.temporal">Temporal result</a></li><li><a href="#results.segmented">Segmented chart</a></li><li><a href="#results.segmented-report">Segmented report</a></li><li><a href="#results.speed">Speed, FPS and drift</a></li></ul>
+<h2><a name="results.temporal"></a>Temporal Analysis result</h2>
+<p><img src="help-image:temporal-chart" width="870" alt="Temporal graph with anchors and delay levels"></p>
+<p class="figure-caption">Compare the groups of measurements before and after each change in level.</p>
+
+<p>Read the delay over time and look for transitions suggested as breaks. Check confidence, initial delay and variation limits. The review can report no breaks and still offer an initial adjustment.</p>
+<p>If confidence or limits block automatic correction, read the message and compare the sounds. When editing is available, check each splice with the <a href="help:checkpoints">checkpoint table</a> and waveforms.</p>
+<h2><a name="results.segmented"></a>Segmented Analysis chart</h2>
+<p><img src="help-image:segmented-chart" width="820" alt="Segmented chart with accepted measurements and two offset changes"></p>
+
+<p>The horizontal axis is reference time. The vertical axis is offset in milliseconds. Use the legend for accepted and discarded measurements, sections and checkpoints.</p>
+<p>Select a point to see details. With the chart focused, use the wheel to zoom and drag to pan. Find the same position in the table or waveform.</p>
+<h2><a name="results.segmented-report"></a>Segmented report</h2>
+<p><img src="help-image:speed-report" width="870" alt="Speed notice and graph in the Segmented report"></p>
+<p class="figure-caption">The notice indicates when speed needs adjusting in the Synchronizer.</p>
+
+<p>When the engine requires a speed correction, it opens the report with the speed chart. Read the conclusion and comparison details. You can select and copy the report text when available.</p>
+<p>For a reviewable result, check the checkpoints and detection or discard messages. Selection and correction edits update the output plan.</p>
+<h2><a name="results.speed"></a>Speed, FPS and drift</h2>
+<p>Depending on the diagnosis, read the reference FPS, estimated dub FPS or measured factor. Drift describes a gradual timing difference over the media. An inconclusive result means the available measurements could not identify a reliable factor.</p>
+<p>If the report requires speed correction, adjust in the <b>Synchronizer</b> and analyze again. See <a href="help:getting-started.speed">Diagnose a speed difference</a>.</p>

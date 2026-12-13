@@ -1,0 +1,41 @@
+<h1>Batch synchronization</h1>
+<p>Use <b>Batch</b> to analyze several pairs with the same workflow. The tab organizes the sources, measures sync for each active pair, and processes the queue in sequence.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>On this page</b></p>
+  <p><a href="#batch.pairing">Build and review the queue</a></p>
+  <p><a href="#batch.analysis">Analyze and review results</a></p>
+  <p><a href="#batch.output">Synchronize active pairs</a></p>
+  <p><a href="#batch.projects">JSON projects and CSV reports</a></p>
+</td></tr></table>
+
+<h2><a name="batch.pairing"></a>Build and review the queue</h2>
+<p><img src="help-image:app-batch" width="1050" alt="Batch tab with callouts on the cards, table, Open, Save, Report, and Analyze Sync"></p>
+<p class="figure-caption">The example pair was matched by its name and season and episode identifier.</p>
+<ol>
+  <li>Load guide files in the batch reference card.</li>
+  <li>Load dubbed media and external subtitles in the batch dubbing card. The <b>Auxiliary audio track</b> checkbox allows eligible items to use that evidence.</li>
+  <li>Review each row. The first column’s checkbox includes or excludes the pair. Use the <b>Dubbing</b> column to pick the correct match. An unmatched subtitle appears on a separate row with a selector for assigning it to a dub.</li>
+</ol>
+<p>For example, <code>Exemplo S01E01.mkv</code> and <code>Exemplo S01E01.mka</code> form a pair if the match is unique. When two dubs share an episode key, select the intended file. The app uses normalized names and season and episode keys to pair files. Loading order does not determine the match.</p>
+<p><img src="help-image:app-batch-menu" width="250" alt="Batch table context menu for enabling, disabling, and removing items"></p>
+<p class="figure-caption">Right-click the table to enable or disable items together or access file removal.</p>
+
+<h2><a name="batch.analysis"></a>Analyze and review results</h2>
+<ol>
+  <li>Resolve active pairs and click <b>Analyze Sync</b> (7). If a track picker opens, check the reference and dubbing languages separately. The picker can offer to remember the language for other items in the batch.</li>
+  <li>If the auxiliary option is on, confirm the selection where required. The auxiliary track provides evidence for the pair. The main dub remains the output track.</li>
+  <li>Read <b>Status</b>, <b>Delay</b>, and <b>FPS</b> when that column appears. The delay is the correction in milliseconds. The FPS conversion describes a speed difference when one is identified. Check the <a href="help:diagnostics.log">Event Log</a> for failures. Changing the media, pairing, or source metadata may require a new analysis.</li>
+</ol>
+<p>To inspect a cut whose timing changes between scenes, move the pair to <b>Synchronizer</b> and use <a href="help:introduction.segmented">Segmented Analysis</a> or <a href="help:introduction.temporal">Temporal Analysis</a>.</p>
+
+<h2><a name="batch.output"></a>Synchronize active pairs</h2>
+<p>When results are ready, choose <b>Synchronize Audio</b> to write tracks or <b>Synchronize Video</b> to write MKVs for pairs with a video reference. If the queue requires speed correction, review the filter offered by the app. Follow progress item by item and use <b>Cancel</b> to stop the queue.</p>
+<p>Check completion statuses and the destination folder. Outputs that finished are available even if a later item fails. If a file name is already in use, read the prompt before overwriting an existing result.</p>
+
+<h2><a name="batch.projects"></a>JSON projects and CSV reports</h2>
+<ul>
+  <li><b>Open</b> (4) restores a JSON project. If files moved, point the app to their new folder. Confirm replacement of the current queue if prompted.</li>
+  <li><b>Save</b> (5) writes source paths, pairings, and batch state. The project references the media. Keep the files accessible and reanalyze pending items or items whose sources changed.</li>
+  <li><b>Report</b> (6) exports a CSV for review, with sources, tracks, delay, FPS, and status when available. Use it to compare results or keep a record of the processed queue.</li>
+</ul>
+<p><a href="help:settings.preferences">Choose the output folder</a></p>

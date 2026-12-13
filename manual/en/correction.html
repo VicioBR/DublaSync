@@ -1,0 +1,77 @@
+<h1>Sync correction</h1>
+<p>Find the splice in the video or waveforms. Adjust the break position or correction amount, then listen on both sides.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+<ul>
+  <li><a href="#correction.scope">Correction range</a></li>
+  <li><a href="#correction.red-block">Drag the red block</a></li>
+  <li><a href="#correction.block-reset">Restore position or correction</a></li>
+  <li><a href="#correction.scissors">Read scissors indicators</a></li>
+  <li><a href="#correction.insert-break">Insert a break</a></li>
+  <li><a href="#correction.fill">Fill added time</a></li>
+  <li><a href="#smart-sync.execute">Run SmartSync</a></li>
+  <li><a href="#smart-sync.status">Read SmartSync results</a></li>
+  <li><a href="#smart-sync.limits">Understand SmartSync limits</a></li>
+</ul>
+</td></tr></table>
+<h2><a name="correction.scope"></a>Correction range</h2>
+<p>Breaks, cuts and corrections apply to <b>Adjusted dub</b>. Use <b>Original audio</b> for reference and listening.</p>
+<p>A positive correction adds time and delays the dub. A negative correction removes time and moves it earlier. An edit in a checked row usually extends to the next checked checkpoint or the end. The plan can compensate at the next splice to preserve sync from that point on.</p>
+<p>Compare both tracks near the break. Check the following row's <a href="help:checkpoints.correction">Correction</a> and listen beyond the compensating splice.</p>
+<h2><a name="correction.red-block"></a>Drag the red block</h2>
+<p><img src="help-image:red-block" width="820" alt="Red checkpoint block with the handle and right edge highlighted"></p>
+<ol><li>Round handle for moving the checkpoint.</li><li>Right edge for changing the correction.</li></ol>
+
+<p>Show the waveforms and find the checkpoint number in <b>Adjusted dub</b>. The round handle marks the point you can move. Turn off the <a href="help:player.loop">player Loop</a> and check that the row is selected for the plan and editable.</p>
+<table width="100%" cellspacing="0" cellpadding="6" border="1">
+  <tr><th>Marker</th><th>Move the break</th><th>Change correction</th></tr>
+  <tr><td>Positive correction block</td><td>Drag its body or the round handle on the left.</td><td>Drag the right edge. Left moves the dub earlier, right delays it.</td></tr>
+  <tr><td>Negative break with a single line</td><td>Drag the round handle or hold <kbd>Ctrl</kbd> and drag the line.</td><td>Drag the line below the round handle.</td></tr>
+</table>
+<p>Release to confirm. Use <kbd>Esc</kbd> during the drag to cancel. Zoom in if edges are close together. The <a href="help:player.pause-magnet">pause magnet</a> snaps a break to a nearby pause.</p>
+<h2><a name="correction.block-reset"></a>Restore position or correction</h2>
+<p>Inside an editable positive block, <b>left-double-click</b> to move the break back to where it was before its first drag. <b>Right-double-click</b> the body to restore the <b>Correction</b> from the opening of review or from when the manual break was created.</p>
+<p>To restore the value from the table, right-double-click the <a href="help:checkpoints.table-gestures">Correction cell</a>. Use <b>Undo</b> to go back one step in history.</p>
+<h2><a name="correction.scissors"></a>Read scissors indicators</h2>
+<p><img src="help-image:negative-checkpoint" width="280" alt="Pink scissors beside a negative checkpoint"></p>
+<p class="figure-caption">The pink scissors mark a checkpoint cut on Adjusted dub.</p>
+
+<p>Hover over a scissors icon on Adjusted dub to see the duration in milliseconds. <b>Pink</b> marks a negative checkpoint correction. <b>Orange</b> marks audio removed by <a href="help:move-audio">Move audio</a>.</p>
+<p>If both types appear in the view, they use different heights. Use <a href="help:waveforms.zoom">Zoom</a> to distinguish nearby marks.</p>
+<h2><a name="correction.insert-break"></a>Insert a break</h2>
+<p><img src="help-image:insert-break" width="426" alt="Insert break dialog with a millisecond value, increments and Apply through the end"></p>
+
+<ol>
+  <li>Place the <a href="help:waveforms.needle">main playhead</a> at the target. Click <b>Insert break</b> or press <kbd>Ctrl+B</kbd>.</li>
+  <li>Check the position and enter whole milliseconds. The arrows step by 1 ms between -10 and 10 ms and by 10 ms outside that range. Outside that range, if the value is not already a multiple of 10, the first click on either arrow rounds to the nearest multiple. For example, 13 becomes 10 ms and 17 becomes 20 ms. For a tie such as 15 ms, the up arrow chooses 20 and the down arrow chooses 10. <b>50 ms</b>, <b>100 ms</b> and <b>1000 ms</b> increase the magnitude and keep the sign already entered. Enter <b>0 ms</b> to mark a boundary and keep duration as it is.</li>
+  <li>Leave <b>Apply through the end</b> unchecked to compensate at the next active checkpoint, if present. Check it to keep the added shift through the end of the dub alongside later corrections.</li>
+  <li>Check the adjusted waveform preview. Click <b>OK</b>, or use <b>Cancel</b> or <kbd>Esc</kbd> to leave without adding the row.</li>
+</ol>
+<p>If a warning reports an invalid position or duration, choose a free position between breaks and a value that fits. A <b>0 ms</b> checkpoint can bound an interval for <a href="#smart-sync.execute">SmartSync</a>.</p>
+<h2><a name="correction.fill"></a>Fill added time</h2>
+<p>In Temporal, use the <a href="help:checkpoints.temporal-loop">table Loop</a> to choose silence or local repetition. In Segmented, use <a href="help:checkpoints.segmented-fill">Fill</a> for <b>Auto</b>, <b>Silence</b> or <b>Loop</b>.</p>
+<p>If the block says <b>Updating fill</b>, wait for the Adjusted dub waveform update. Then select <a href="help:player.audio">Adjusted dub</a> in the player and listen on both sides of the splice.</p>
+<h2><a name="smart-sync.execute"></a>Run SmartSync</h2>
+<p><img src="help-image:smartsync-row" width="300" alt="Sync, SmartSync and Fill columns in Segmented"></p>
+<p class="figure-caption">The wand is in the SmartSync column on the row that starts the interval.</p>
+
+<ol>
+  <li>Check the checkpoint that starts the section and click its <b>SmartSync</b> wand. The interval extends to the next checked checkpoint or the end.</li>
+  <li>To start at zero, use the wand next to <b>Initial interval</b>. With no checked checkpoints, it is called <b>Entire audio</b>. If a checked point is at zero, use that row's wand.</li>
+  <li>Wait while it compares the original audio and dub. It can confirm sync, correct Adjusted dub or explain why no reliable correction was found.</li>
+</ol>
+<p>After a correction, listen to the section and the next transition. The correction enters the history and <b>Undo</b> can revert it.</p>
+<h2><a name="smart-sync.status"></a>Read SmartSync results</h2>
+<p><img src="help-image:smartsync-running" width="85" alt="Blue SmartSync icon while processing"></p>
+<p class="figure-caption">The animated blue icon shows that the two tracks are being compared.</p>
+
+<ul>
+  <li><b>Animated blue.</b> Comparing audio. Click the same wand to cancel.</li>
+  <li><b>Green.</b> Sync confirmed or correction applied. Read the tooltip to distinguish them.</li>
+  <li><b>Yellow.</b> Inconclusive. Read the reason before retrying.</li>
+  <li><b>Red.</b> Analysis or application error. Check the displayed details.</li>
+</ul>
+<p>Hover over the wand to see interval limits, the reason and available previous, estimated or new delay values. In both analyses, the <a href="help:checkpoints.sync">Sync</a> tooltip shows the section evaluation and any available SmartSync diagnosis.</p>
+<h2><a name="smart-sync.limits"></a>Understand SmartSync limits</h2>
+<p>The review must allow editing and the interval must be available. A change while SmartSync calculates, including toggling <b>Move audio</b>, can invalidate the result. Run it again with the desired plan.</p>
+<p>Few shared sounds, multiple plausible offsets or an internal sync break can prevent a reliable correction. If the tooltip suggests an internal break and shows the time, listen on both sides. A manual break lets you review those intervals separately.</p>
+<p>Before applying a change, SmartSync checks nearby intervals for alignment and listens for a potential discontinuity at the join. With <b>Move audio</b> on, the change follows that mode's interval limits. With it off, the tool uses checkpoint correction or the initial delay according to the interval.</p>

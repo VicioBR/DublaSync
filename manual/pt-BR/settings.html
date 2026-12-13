@@ -1,0 +1,33 @@
+<h1>Configurações</h1>
+<p>Abra <b>Configurações</b> para ajustar as preferências da interface, a análise, a pasta de saída e as ferramentas de mídia. Em uma janela estreita, role a aba para alcançar os cartões inferiores.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <p><a href="#settings.preferences">Aparência, idioma e saída</a></p>
+  <p><a href="#settings.analysis">Análise e atalhos</a></p>
+  <p><a href="#settings.tools">Player, FFmpeg e MKVToolNix</a></p>
+  <p><a href="#settings.storage">Armazenamento e restauração</a></p>
+</td></tr></table>
+
+<h2><a name="settings.preferences"></a>Aparência, idioma e saída</h2>
+<p><img src="help-image:app-settings" width="1020" alt="Configurações com os cartões de aparência e idioma, pasta de saída e extração numerados"></p>
+<p class="figure-caption">As preferências de exibição, destino e seleção de trilhas são independentes.</p>
+<ol>
+  <li><b>Aparência e idioma.</b> Selecione <b>Claro</b>, <b>Escuro</b> ou <b>Cobalto</b>. A lista <b>Idioma</b> altera os rótulos da interface. O manual é exibido em português ou inglês. Ao selecionar espanhol, a aba <b>Ayuda</b> exibe o manual em inglês. <b>Mostrar dicas</b> controla as dicas ao passar o ponteiro sobre os controles.</li>
+  <li><b>Pasta de saída.</b> Selecione <b>Pasta do arquivo de origem</b> para gravar na subpasta <b>Saída</b> junto à fonte usada pela operação. Escolha <b>Pasta personalizada</b> para gravar diretamente no destino escolhido. Use <b>Escolher pasta</b> para trocar o destino e <b>Abrir pasta</b> quando houver um caminho disponível.</li>
+  <li><b>Extração.</b> Selecione <b>Idioma preferido das trilhas (IETF)</b> para definir o botão de seleção de idioma da aba <b>Extrair</b>. Por exemplo, escolha <code>en-US</code> para procurar trilhas marcadas com essa região. Essa preferência é salva separadamente do idioma da interface.</li>
+</ol>
+
+<h2><a name="settings.analysis"></a>Análise e atalhos</h2>
+<p><b>Análise completa</b> faz o botão <b>Analisar Sincronia</b> iniciar pela verificação de quebras quando a análise segmentada estiver disponível. Use os botões diretos para abrir a análise Temporal ou Segmentada. Os limites positivo e negativo de cada motor determinam quais variações entram na detecção. Use <b>Padrões</b> para preencher os valores de fábrica e <b>Aplicar limites</b> para salvar para as próximas análises.</p>
+<p>Em <b>Atalhos de teclado</b>, selecione uma ação para substituir, acrescentar, limpar ou restaurar uma combinação. Resolva os conflitos apresentados antes de aplicar. Veja a <a href="help:shortcuts">referência dos atalhos e da ajuda contextual</a>.</p>
+
+<h2><a name="settings.tools"></a>Player, FFmpeg e MKVToolNix</h2>
+<ul>
+  <li><b>Player de vídeo.</b> Use <b>FFmpeg (padrão)</b> para as prévias ou escolha <b>MPV (opcional)</b>. Para MPV, indique uma pasta externa com a biblioteca libmpv compatível, verifique a mensagem de validação e clique em <b>Aplicar</b>. No Windows, apenas <code>mpv.exe</code> na pasta não atende à validação da biblioteca. Quando houver problema com o MPV, selecione o player padrão para comparar o comportamento. As opções de decodificação que aparecerem dependem da plataforma.</li>
+  <li><b>FFmpeg.</b> Confira o estado em <b>Ferramentas</b> e use a opção de instalar ou verificar quando necessário. O aplicativo usa FFmpeg e FFprobe para inspecionar e processar mídia. Se a leitura falhar em vários arquivos válidos, confira se as ferramentas estão disponíveis para a sessão.</li>
+  <li><b>MKVToolNix.</b> Use <b>Escolher pasta</b> para localizar as ferramentas instaladas. <b>Usar MKVToolNix</b> habilita o uso nas operações compatíveis. O FFmpeg pode assumir a montagem do MKV em caso de indisponibilidade. Para extração, confira na árvore o motor e a disponibilidade de cada item.</li>
+</ul>
+
+<h2><a name="settings.storage"></a>Armazenamento e restauração</h2>
+<p><b>Armazenamento e cache</b> mostra o espaço utilizado e permite ajustar retenção e tamanho dos logs e das waveforms, além da retenção dos dumps de falha. Use <b>Atualizar espaço ocupado</b> para medir novamente. Limpe somente a categoria desejada caso precise liberar espaço. O cache de waveforms é recriado conforme o uso, e a limpeza dos logs remove o histórico salvo.</p>
+<p><b>Restaurar configurações</b> abre a lista das preferências que podem ser redefinidas. Marque as categorias que deseja restaurar e confirme. A opção para limpar os logs é independente e aparece desmarcada. Se precisar trocar o caminho do FFmpeg, use os controles de FFmpeg em <b>Ferramentas</b>.</p>

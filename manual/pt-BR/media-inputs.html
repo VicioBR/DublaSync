@@ -1,0 +1,33 @@
+<h1>Arquivos, faixas e legendas</h1>
+<p>Escolha as faixas que representam a mesma edição do conteúdo. O DublaSync usa a referência como linha do tempo de comparação e gera os ajustes na dublagem.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <p><a href="#media-inputs.tracks">Referência e Dublagem</a></p>
+  <p><a href="#media-inputs.subtitles">Carregar e sincronizar legendas</a></p>
+  <p><a href="#media-inputs.auxiliary">Faixa auxiliar de áudio</a></p>
+</td></tr></table>
+
+<h2><a name="media-inputs.tracks"></a>Referência e Dublagem</h2>
+<p>Clique em cada cartão ou arraste o arquivo. Os dois arquivos precisam ter áudio legível. Uma referência apenas de áudio permite a análise comum e a revisão Temporal. Use uma referência com vídeo para abrir a análise Segmentada e gerar vídeo sincronizado.</p>
+<p>Quando houver várias faixas, o seletor mostra idioma, codec, canais e título. Selecione o áudio guia no primeiro arquivo e o áudio que entrará na saída no segundo. Confira títulos como comentário ou audiodescrição, pois duas faixas podem ter o mesmo idioma. Ao fechar o seletor sem confirmar, a primeira faixa é usada. Para trocar a faixa, carregue o arquivo novamente. Para limpar o cartão, clique nele duas vezes com o botão direito.</p>
+<p><a href="help:getting-started.sources">Ver o seletor de faixas e os primeiros passos</a></p>
+
+<h2><a name="media-inputs.subtitles"></a>Carregar e sincronizar legendas</h2>
+<ol>
+  <li>Adicione a mídia e as legendas externas juntas no cartão ou adicione as legendas depois que a mídia estiver carregada. Os formatos aceitos incluem SRT, VTT, ASS, SSA, SUP e VobSub. Para VobSub, mantenha os arquivos IDX e SUB associados na mesma pasta.</li>
+  <li>Use o cartão <b>Referência</b> para legendas associadas ao guia. Elas podem ajudar como evidência de alinhamento. Use <b>Dublagem</b> para legendas sincronizadas com o áudio que será ajustado.</li>
+  <li>Confira a contagem de legendas no cartão e execute a análise. No vídeo sincronizado, as legendas externas de Dublagem são preparadas com os ajustes aplicáveis à saída. Quando um fluxo de saída de áudio oferece exportar as legendas ajustadas, confirme essa opção para gerá-las separadamente.</li>
+</ol>
+<p>Por exemplo, se a fala e a legenda da dublagem chegam juntas, mas as duas entram tarde em relação ao guia, carregue a legenda no cartão Dublagem. Confira a fala e a legenda no resultado. Uma legenda de outra edição pode divergir da mesma forma que uma faixa de áudio de outra edição.</p>
+
+<h2><a name="media-inputs.auxiliary"></a>Faixa auxiliar de áudio</h2>
+<p><img src="help-image:app-auxiliary" width="640" alt="Controle da faixa auxiliar com marcadores na caixa de seleção, no seletor e no estado"></p>
+<p class="figure-caption">O cartão Dublagem pode oferecer uma segunda faixa para ajudar a análise.</p>
+<ol>
+  <li>Marque <b>Faixa auxiliar de áudio</b> quando a mídia de Dublagem contiver outra faixa com conteúdo comparável ao guia. Um exemplo é a faixa de idioma original junto da faixa dublada.</li>
+  <li>No seletor, confira a faixa proposta ou escolha outra. Com duas faixas, a faixa restante pode ser escolhida automaticamente. Quando houver mais opções, confira o idioma e o título antes de selecionar. Use <b>Seguir sem auxiliar</b> para analisar somente a dublagem principal.</li>
+  <li>Leia o estado abaixo do seletor. <b>Disponível</b> indica que há uma faixa candidata. <b>Em uso</b> indica que a análise aceitou a evidência auxiliar. Se o alinhamento for incompatível ou inconclusivo, confira a edição das faixas ou prossiga sem a auxiliar.</li>
+</ol>
+<p>A faixa auxiliar serve de evidência. A faixa selecionada como Dublagem é a que recebe os ajustes e segue para a saída.</p>
+
+<p><a href="help:synchronizer">Analisar o par e escolher a saída</a></p>

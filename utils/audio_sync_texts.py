@@ -4,6 +4,7 @@ from utils.translations import get_idioma
 _AUDIO_SYNC_TEXTS = {
     "pt": {
         "btn": "Sincronizar Áudio",
+        "btn_ajustar_fps": "Ajustar FPS",
         "titulo": "Sincronizar Áudio",
         "arquivo": "Arquivo dublado: ",
         "offset_lbl": "Ajuste de sincronização (ms): ",
@@ -48,6 +49,7 @@ _AUDIO_SYNC_TEXTS = {
     },
     "en": {
         "btn": "Sync Audio",
+        "btn_ajustar_fps": "Adjust FPS",
         "titulo": "Sync Audio",
         "arquivo": "Dubbed file: ",
         "offset_lbl": "Sync adjustment (ms): ",
@@ -92,6 +94,7 @@ _AUDIO_SYNC_TEXTS = {
     },
     "es": {
         "btn": "Sincronizar Audio",
+        "btn_ajustar_fps": "Ajustar FPS",
         "titulo": "Sincronizar Audio",
         "arquivo": "Archivo doblado: ",
         "offset_lbl": "Ajuste de sincronización (ms): ",

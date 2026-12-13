@@ -1,0 +1,33 @@
+<h1>Settings</h1>
+<p>Open <b>Settings</b> to adjust the interface, analysis, output folder, and media tools. In a narrow window, scroll down to reach the lower cards.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>On this page</b></p>
+  <p><a href="#settings.preferences">Appearance, language, and output</a></p>
+  <p><a href="#settings.analysis">Analysis and shortcuts</a></p>
+  <p><a href="#settings.tools">Player, FFmpeg, and MKVToolNix</a></p>
+  <p><a href="#settings.storage">Storage and reset</a></p>
+</td></tr></table>
+
+<h2><a name="settings.preferences"></a>Appearance, language, and output</h2>
+<p><img src="help-image:app-settings" width="1020" alt="Settings with callouts on appearance and language, output folder, and extraction"></p>
+<p class="figure-caption">Display, destination, and track selection preferences are independent.</p>
+<ol>
+  <li><b>Appearance and language.</b> Choose <b>Light</b>, <b>Dark</b>, or <b>Cobalt</b>. The <b>Language</b> selector changes interface labels. The manual is available in Brazilian Portuguese and English. When you select Spanish, the <b>Ayuda</b> tab displays the English manual. <b>Show tooltips</b> controls the hints shown when you hover over controls.</li>
+  <li><b>Output folder.</b> Choose <b>Source file folder</b> to save in an output subfolder alongside the source used for the operation. Choose <b>Custom folder</b> to save directly in the selected destination. Use <b>Choose folder</b> to select a destination and <b>Open folder</b> when a destination is available.</li>
+  <li><b>Extraction.</b> Set <b>Preferred track language (IETF)</b> to configure the language selection button in <b>Extract</b>. For example, select <code>en-US</code> to look for tracks tagged with that region. This preference is saved independently of the interface language.</li>
+</ol>
+
+<h2><a name="settings.analysis"></a>Analysis and shortcuts</h2>
+<p><b>Complete analysis</b> makes <b>Analyze Sync</b> start by checking for breaks when Segmented Analysis is available. Use the dedicated buttons to open Temporal or Segmented Analysis directly. The positive and negative limits for each engine determine which offset variations enter detection. Use <b>Defaults</b> to fill in the original values and <b>Apply limits</b> to save them for future analyses.</p>
+<p>In <b>Keyboard shortcuts</b>, select an action to replace, add, clear, or restore a key combination. Resolve reported conflicts before applying. See the <a href="help:shortcuts">shortcut and contextual help reference</a>.</p>
+
+<h2><a name="settings.tools"></a>Player, FFmpeg, and MKVToolNix</h2>
+<ul>
+  <li><b>Video player.</b> Use <b>FFmpeg (default)</b> for previews or select <b>MPV (optional)</b>. For MPV, choose an external folder containing a compatible libmpv library, check the validation message, and click <b>Apply</b>. On Windows, a folder containing only <code>mpv.exe</code> does not meet the library requirement. If MPV has trouble, switch back to the default player to compare behavior. The decoding controls shown depend on the platform.</li>
+  <li><b>FFmpeg.</b> Check its status under <b>Tools</b> and use the install or verification action when needed. The app uses FFmpeg and FFprobe to inspect and process media. If several valid files fail to load, verify that those tools are available to the session.</li>
+  <li><b>MKVToolNix.</b> Use <b>Choose folder</b> to locate the installed tools. <b>Use MKVToolNix</b> enables it for supported operations. FFmpeg can handle MKV assembly if MKVToolNix is unavailable. For extraction, check the tree for each item’s engine and availability.</li>
+</ul>
+
+<h2><a name="settings.storage"></a>Storage and reset</h2>
+<p><b>Storage and cache</b> shows space usage and lets you set log and waveform retention and size limits, as well as crash dump retention. Use the space usage refresh button to measure again. Clear only the intended category when freeing space. The waveform cache rebuilds as needed, and clearing logs removes the saved history.</p>
+<p><b>Reset settings</b> lists the preferences you can restore. Select the categories to reset and confirm. The option to clear logs is separate and starts unchecked. To change the FFmpeg path, use its controls under <b>Tools</b>.</p>

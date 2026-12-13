@@ -38,7 +38,8 @@ def temporal_audio_ranges(audio_duration, first_offset, transitions):
 
 def build_temporal_preview_command(ffmpeg, input_path, audio_index, ranges,
                                    start, end, output_path, *, loop_limit=1.5,
-                                   min_loop_duration=0.015, sample_rate=48000):
+                                   min_loop_duration=0.015, sample_rate=48000,
+                                   exact_initial_silence=False):
     """Decodifica somente as partes que intersectam a janela da prévia.
 
     Os horários start/end pertencem à saída corrigida. O áudio anterior à
@@ -72,11 +73,12 @@ def build_temporal_preview_command(ffmpeg, input_path, audio_index, ranges,
         filters.append(chain + ",asetpts=PTS-STARTPTS" + label)
         labels.append(label)
 
-    for item in ranges:
+    for index, item in enumerate(ranges):
         fill = item["fill"]
         if fill:
-            duration = (round(fill["duration"] * 1000) / 1000
-                        if fill["mode"] == "silence" else fill["duration"])
+            duration = fill["duration"]
+            if fill["mode"] == "silence" and not (index == 0 and exact_initial_silence):
+                duration = round(duration * 1000) / 1000
             left, right = max(start, position), min(end, position + duration)
             if right > left:
                 if fill["mode"] == "loop":

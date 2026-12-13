@@ -1,0 +1,91 @@
+<h1>Editar valores e conferir resultados</h1>
+<p>Escolha a linha que deseja revisar. Use o tempo da referência para localizar a emenda, a correção para ajustar a dublagem e a sincronia para conferir o resultado.</p>
+
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <ul>
+    <li><a href="#checkpoints.reference-time">Vídeo referência</a></li>
+    <li><a href="#checkpoints.correction">Correção em milissegundos</a></li>
+    <li><a href="#checkpoints.numeric">Editar horários e valores</a></li>
+    <li><a href="#checkpoints.sync">Sincronia</a></li>
+    <li><a href="#checkpoints.compare">Abrir a comparação na Segmentada</a></li>
+    <li><a href="#checkpoints.smart-sync">SmartSync</a></li>
+    <li><a href="#checkpoints.move">Mover áudio</a></li>
+  </ul>
+  <p><a href="help:checkpoints">Voltar à tabela de checkpoints</a></p>
+</td></tr></table>
+
+<h2><a name="checkpoints.reference-time"></a>Vídeo referência</h2>
+<p>Mostra o instante escolhido para a emenda na linha do tempo da referência, inclusive quando a referência contém só áudio. Passe o ponteiro pela célula para consultar a informação disponível sobre o tempo inicial. Um <b>~</b> junto ao horário indica uma estimativa. A célula pode mudar de cor quando o valor é alterado.</p>
+<ol>
+  <li>Localize a cena ou a pausa pelo <a href="help:player.time">campo de tempo do player</a> ou pela <a href="help:waveforms.needle">agulha da waveform</a>.</li>
+  <li>Dê um duplo clique no tempo de <b>Vídeo referência</b> e digite o horário que deseja usar. Pressione <kbd>Enter</kbd> para confirmar.</li>
+  <li>Confira o novo valor em <b>Corte na dublagem</b>. Reproduza antes e depois da emenda para comparar.</li>
+</ol>
+
+<h2><a name="checkpoints.correction"></a>Correção em milissegundos</h2>
+<p><img src="help-image:checkpoint-editor" width="400" alt="Editor da Correção aberto na tabela de checkpoints"></p>
+<p class="figure-caption">O campo seleciona o valor em milissegundos e mostra as setas de ajuste.</p>
+
+<p>A coluna mostra quanto tempo o plano acrescenta ou retira na quebra. Em uma linha marcada, abra a célula com um duplo clique. O sinal do valor determina o efeito na emenda.</p>
+<ul>
+  <li><b>+120 ms</b> acrescenta 120 ms na emenda e atrasa a dublagem nesse trecho.</li>
+  <li><b>-120 ms</b> corta 120 ms na emenda e adianta a dublagem nesse trecho.</li>
+  <li><b>0 ms</b> deixa a quebra sem acréscimo ou corte de tempo.</li>
+</ul>
+<p>A alteração vai até o próximo checkpoint marcado ou até o fim. Os valores das linhas seguintes podem mudar para compensar sua edição e preservar a sincronia que já tinham. Uma célula destacada indica diferença em relação ao valor de abertura. Passe o ponteiro pela célula para consultar esse valor e saber se a diferença foi digitada ou recalculada pelo plano.</p>
+<p>Enquanto o editor está aberto, a waveform da <b>Dublagem ajustada</b> pode mostrar a prévia do valor digitado. Confirme a edição para registrá-la, selecione a <b>Dublagem ajustada</b> no player e use <b>Reproduzir</b> para ouvir.</p>
+
+<h2><a name="checkpoints.numeric"></a>Editar horários e valores</h2>
+<ul>
+  <li>Para um horário, digite <code>HH:MM:SS.mmm</code>, como <code>00:01:12.350</code>. As setas do editor ajustam o grupo selecionado. Horas, minutos e segundos avançam ou voltam uma unidade. O grupo dos milissegundos muda em passos de 10 ms.</li>
+  <li>Para <b>Correção</b> e <b>Mover áudio</b>, digite o valor com sinal em milissegundos, como <code>-120</code>. As setas avançam de 1 em 1 ms entre -10 e 10 ms e de 10 em 10 ms fora dessa faixa. Fora da faixa, a primeira seta arredonda para o múltiplo de 10 mais próximo se o valor ainda não for múltiplo. Em caso de empate, a direção da seta decide.</li>
+  <li>Pressione <kbd>Enter</kbd> ou clique fora do editor para confirmar. Pressione <kbd>Esc</kbd> com o editor aberto para cancelar.</li>
+</ul>
+<p>Se aparecer um aviso, confira se o horário está dentro da duração da referência e se ainda é possível posicionar o corte no trecho indicado. Na Segmentada, um horário inválido mantém o último valor válido. Se a célula de correção estiver bloqueada, confira a marcação da linha e aguarde eventuais processamentos.</p>
+
+<h2><a name="checkpoints.sync"></a>Sincronia</h2>
+<p>A coluna <b>Sincronia</b> avalia a <b>Dublagem ajustada</b> no trecho nas análises Temporal e Segmentada. A coluna <b>Correção</b> mostra o acréscimo ou corte no checkpoint.</p>
+<p>As duas análises usam a mesma escala para classificar um desvio medido. <b>Perfeita</b> indica até 20 ms, <b>Excelente</b> até 40 ms, <b>Boa</b> até 60 ms, <b>Evidente</b> até 100 ms e <b>Ajustar</b> aparece em vermelho acima de 100 ms.</p>
+<ul>
+  <li><b>Incerta.</b> Ainda falta uma medição confiável do atraso ou adiantamento da dublagem no trecho.</li>
+  <li><b>Revisar quebra.</b> Confira o ponto da emenda na prévia.</li>
+  <li><b>Revisar quebra/delay.</b> Confira a emenda e a sincronia do trecho. O aviso é um link que prepara a prévia da <b>Dublagem ajustada</b>.</li>
+</ul>
+<p>Leia o rótulo ao lado do ícone. <b>Boa</b>, <b>Incerta</b> e os avisos de revisão podem usar amarelo.</p>
+
+<h3>Na Análise Temporal</h3>
+<p>O programa mede automaticamente o desvio em relação ao <b>Áudio original</b>, do checkpoint ativo até o próximo checkpoint ativo ou o fim da referência. Quando uma edição afeta o trecho, o programa refaz a medição em segundo plano.</p>
+<ul>
+  <li><b>Analisando…</b> A medição da sincronia do trecho está em andamento.</li>
+  <li><b>Incerta</b> pode aparecer enquanto o trecho aguarda análise ou quando a evidência acústica foi insuficiente.</li>
+  <li><b>Não aplicada.</b> O checkpoint está desativado e a correção dessa linha fica fora do plano.</li>
+</ul>
+<p>Em <b>Revisar quebra</b>, passe o ponteiro pela célula para ver a medição, quando disponível. O aviso <b>Revisar quebra/delay</b> aparece quando a emenda precisa de revisão e o desvio continua sem medição confiável ou passa de 100 ms. Clique no aviso para ir ao checkpoint.</p>
+
+<h3>Na Análise Segmentada</h3>
+<p>A avaliação acompanha a medição do desvio que sobra após as correções do plano e a seleção atual de checkpoints.</p>
+<ul>
+  <li><b>~120 ms após seleção</b> é um exemplo de desvio estimado para os checkpoints selecionados. <b>Incerta (~120 ms após seleção)</b> indica que há uma estimativa do plano e que a medição acústica do trecho segue incerta.</li>
+  <li><b>Conferido</b>, <b>Adiantou 120 ms</b> e <b>Atrasou 120 ms</b> são exemplos de resultados de revisão manual. Quando aparece um valor com o olho, ele indica quanto a dublagem foi adiantada ou atrasada nessa revisão.</li>
+  <li>Um hífen (<b>-</b>) pode aparecer se a seleção ou a correção deixar o plano inválido. Confira a dica da célula e revise os limites do corte ou a seleção dos checkpoints.</li>
+</ul>
+<p>Quando aparecer <b>Revisar</b> ao lado de um resultado ou o link <b>Revisar quebra/delay</b>, use-o para <a href="help:checkpoints.compare">percorrer os instantes de comparação disponíveis</a>.</p>
+
+<h2><a name="checkpoints.compare"></a>Abrir a comparação na Segmentada</h2>
+<p><img src="help-image:segment-compare" width="215" alt="Sincronia incerta com o link Revisar na própria célula"></p>
+<p class="figure-caption">Clique no link Revisar para ir ao primeiro instante de comparação.</p>
+<ol>
+  <li>Na coluna <b>Sincronia</b>, clique em <b>Revisar</b> ou no link <b>Revisar quebra/delay</b> quando aparecer. O player vai a um instante do trecho e prepara a prévia.</li>
+  <li>Use <b>Reproduzir</b> e alterne entre <a href="help:player.audio">Áudio original e Dublagem ajustada</a> para conferir a voz com a imagem ou com a faixa de referência.</li>
+  <li>Clique de novo no mesmo link para percorrer os outros instantes de comparação disponíveis. Quando houver um único instante, o player volta a ele.</li>
+</ol>
+<p>Se o aviso aparecer como texto, selecione a linha e busque o trecho pelo player ou pelas waveforms.</p>
+
+<h2><a name="checkpoints.smart-sync"></a>SmartSync</h2>
+<p>Com a linha marcada, clique no botão de varinha da coluna <b>SmartSync</b>, quando disponível. O SmartSync compara as faixas no intervalo e, se encontrar um ajuste que possa validar, atualiza a correção da <b>Dublagem ajustada</b>. Enquanto a análise estiver em andamento, use o mesmo botão para cancelar.</p>
+<p>Passe o ponteiro pelo botão após a análise para ler o resultado. Ele pode indicar que a sincronia foi confirmada, que uma correção foi aplicada, que a análise foi inconclusiva ou que ocorreu um erro. Confira a coluna <b>Sincronia</b> e ouça o trecho antes de seguir para o próximo.</p>
+<p>Veja como <a href="help:smart-sync.execute">analisar o trecho inicial ou o áudio inteiro</a> e como <a href="help:smart-sync.status">interpretar as cores da varinha</a>.</p>
+
+<h2><a name="checkpoints.move"></a>Mover áudio</h2>
+<p>A coluna aparece quando o modo <b>Mover áudio</b> está ativo ou quando a revisão tem deslocamentos guardados. Ela mostra o deslocamento em milissegundos para cada intervalo associado à linha. A dica da célula identifica os horários correspondentes.</p>
+<p>Com o modo ativo e o intervalo disponível, dê um duplo clique esquerdo no valor para editar. Se a linha exibir mais de um intervalo, escolha qual deseja ajustar. Digite <b>0</b> ou dê um duplo clique direito para zerar o deslocamento daquele intervalo.</p>

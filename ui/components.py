@@ -3,14 +3,15 @@ import re
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QLabel, QDialog, QTableWidget,
     QTableWidgetItem, QPushButton, QHBoxLayout, QHeaderView, QFileDialog,
-    QProgressBar, QTextEdit, QApplication, QSizePolicy, QCheckBox
+    QProgressBar, QTextEdit, QApplication, QSizePolicy, QCheckBox, QComboBox, QWidget
 )
-from PySide6.QtCore import Qt, QSize, Signal, QEvent, QTimer
+from PySide6.QtCore import Qt, QSize, Signal, QEvent, QTimer, QSignalBlocker
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from ui.styles import configurar_barra_progresso, tema_cobalto_ativo
+from ui.styles import configurar_barra_progresso, tema_ativo, tema_cobalto_ativo
 from utils.translations import tr
 from utils.audio_track_language import audio_track_language
 from ui.widgets.batch_project_icons import project_action_icon
+from ui.widgets.combo_option_delegate import COMBO_OPTION_HOVER_COLORS, ComboOptionOutlineDelegate
 
 class DragDropCard(QFrame):
     file_dropped = Signal(str)
@@ -19,7 +20,8 @@ class DragDropCard(QFrame):
     right_clicked = Signal()
 
     def __init__(self, title: str, icon_text: str, allow_multiple: bool = False,
-                 file_filter_key: str = "filtro_midia_legendas", *, icon_name: str | None = None):
+                 file_filter_key: str = "filtro_midia_legendas", *, icon_name: str | None = None,
+                 show_clear_tip: bool = False):
         super().__init__()
         self.setAcceptDrops(True)
         self.setObjectName("DDCard")
@@ -30,6 +32,8 @@ class DragDropCard(QFrame):
         self.allow_multiple = allow_multiple
         self.file_filter_key = file_filter_key
         self._icon_name = icon_name
+        self._default_icon_name = icon_name
+        self._show_clear_tip = show_clear_tip
         self._right_click_timer = QTimer(self)
         self._right_click_timer.setSingleShot(True)
         app = QApplication.instance()
@@ -64,17 +68,39 @@ class DragDropCard(QFrame):
 
         layout.addLayout(title_layout)
         layout.addWidget(self.info_label)
+        self.set_texts(title, self.info_label.text())
         self.set_theme(True)
 
     def set_texts(self, title: str, hint: str) -> None:
         self.title_label.setText(title)
+        if self._show_clear_tip:
+            tooltip = tr("sync_card_clear_tip")
+            self.setToolTip(tooltip)
+            self.info_label.setToolTip(tooltip)
         if not self._has_file:
             self.info_label.setText(hint)
 
+    def set_icon_name(self, icon_name: str) -> None:
+        """Change a vector card icon without changing loaded media or theme."""
+        if icon_name == self._icon_name:
+            return
+        self._icon_name = icon_name
+        self._refresh_icon()
+
+    def _refresh_icon(self):
+        if self._icon_name:
+            icon = project_action_icon(
+                self._icon_name, self.title_color, self.title_color, size=24, stroke_width=1.8,
+            )
+            self.icon_label.setPixmap(icon.pixmap(QSize(24, 24), 3.0))
+
     def reset(self):
         self._has_file = False
-        self.setToolTip("")
-        self.info_label.setToolTip("")
+        if self._default_icon_name:
+            self.set_icon_name(self._default_icon_name)
+        if not self._show_clear_tip:
+            self.setToolTip("")
+            self.info_label.setToolTip("")
         self.info_label.setText(tr("card_hint"))
         self.info_label.setStyleSheet(f"color: {self.info_color}; font-size: 12px;")
         hover_border = getattr(self, "border_hover", "#007acc")
@@ -105,12 +131,8 @@ class DragDropCard(QFrame):
 
         self.title_label.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {self.title_color};")
         self.icon_label.setStyleSheet(f"font-size: 20px; color: {self.title_color};")
-        if self._icon_name:
-            icon = project_action_icon(
-                self._icon_name, self.title_color, self.title_color, size=24, stroke_width=1.8,
-            )
-            # A amostra 3x mantém o traço nítido também em telas de alta densidade.
-            self.icon_label.setPixmap(icon.pixmap(QSize(24, 24), 3.0))
+        # A amostra 3x mantém o traço nítido também em telas de alta densidade.
+        self._refresh_icon()
 
         if self._has_file:
             self.update_info(self.info_label.text(), self.info_label.toolTip())
@@ -133,8 +155,9 @@ class DragDropCard(QFrame):
                            else match.group(0) + "\u200b"), first_line)
         text = first_line + separator + details
         self.info_label.setText(text)
-        self.setToolTip("")
-        self.info_label.setToolTip(tooltip)
+        if not self._show_clear_tip:
+            self.setToolTip("")
+            self.info_label.setToolTip(tooltip)
         self.info_label.setStyleSheet(f"color: {self.accent_color}; font-weight: bold; font-size: 12px;")
         hover_border = getattr(self, "border_hover", "#007acc")
         self._current_style = (
@@ -145,7 +168,7 @@ class DragDropCard(QFrame):
         self.setStyleSheet(self._current_style)
 
     def eventFilter(self, watched, event):
-        if watched is self.title_label and event.type() == QEvent.Type.ToolTip:
+        if not self._show_clear_tip and watched is self.title_label and event.type() == QEvent.Type.ToolTip:
             return True
         return super().eventFilter(watched, event)
 
@@ -201,13 +224,94 @@ class DragDropCard(QFrame):
             return
         super().mouseDoubleClickEvent(event)
 
+def _audio_track_caption(index, stream):
+    tags = stream.get("tags", {})
+    parts = [tr("aux_track_number").format(number=index + 1), tags.get("language", "").upper(),
+             tags.get("title", ""), stream.get("channel_layout", "")]
+    return " - ".join(part for part in parts if part)
+
+
+def _populate_auxiliary_choices(combo, streams, dubbing, *, confirm=False, language=None):
+    combo.clear()
+    if confirm:
+        combo.addItem(tr("aux_choose"), None)
+    if len(streams) == 2 and not confirm:
+        combo.addItem(tr("aux_automatic"), -2)
+    tracks = sorted(enumerate(streams), key=lambda track: bool(language and audio_track_language(track[1]) == language),
+                    reverse=True)
+    for index, stream in tracks:
+        if index != dubbing:
+            combo.addItem(_audio_track_caption(index, stream), index)
+    combo.addItem(tr("aux_skip"), -1)
+
+
+class _AuxiliaryTrackComboBox(QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._option_delegate = ComboOptionOutlineDelegate(self.view(), highlight_keyboard=True)
+        self.view().setItemDelegate(self._option_delegate)
+        self.installEventFilter(self._option_delegate)
+
+    def showPopup(self):
+        colors = COMBO_OPTION_HOVER_COLORS.get(tema_ativo(), COMBO_OPTION_HOVER_COLORS["escuro"])
+        self._option_delegate.set_hover_colors(*colors)
+        super().showPopup()
+
+
+class AuxiliaryAudioControl(QWidget):
+    """Controles compactos do card de Dublagem."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.checkbox = QCheckBox()
+        self.choice = _AuxiliaryTrackComboBox()
+        self.choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.choice.setMinimumContentsLength(15)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._streams, self._dubbing, self._language = (), 0, None
+        self._status = "aux_unavailable"
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addWidget(self.checkbox, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.choice)
+        layout.addWidget(self.status)
+        self.set_state(False, (), 0, -1, self._status)
+
+    def set_state(self, enabled, streams, dubbing, selection, status, language=None):
+        self._streams, self._dubbing, self._language = streams, dubbing, language
+        with QSignalBlocker(self.checkbox), QSignalBlocker(self.choice):
+            self.checkbox.setChecked(enabled)
+            _populate_auxiliary_choices(self.choice, streams, dubbing, confirm=len(streams) > 2, language=language)
+            self.choice.setCurrentIndex(self.choice.findData(selection))
+        self.choice.setVisible(enabled and len(streams) > 1)
+        self.status.setVisible(enabled)
+        self.parentWidget().setMaximumHeight(175 if enabled else 140)
+        self.set_status(status)
+
+    def set_status(self, status):
+        self._status = status
+        self.status.setText(tr(status))
+
+    def retranslate(self):
+        self.checkbox.setText(tr("aux_audio_reference"))
+        self.choice.setAccessibleName(tr("aux_audio_reference"))
+        self.set_state(self.checkbox.isChecked(), self._streams, self._dubbing,
+                       self.choice.currentData(), self._status, self._language)
+
+
 class TrackSelectionDialog(QDialog):
-    def __init__(self, streams: list, parent=None, *, allow_remember_language: bool = False):
+    def __init__(self, streams: list, parent=None, *, allow_remember_language: bool = False,
+                 choose_auxiliary: bool = False, auxiliary_language=None):
         super().__init__(parent)
         self.setWindowTitle(tr("dlg_faixa_titulo"))
         self.setMinimumWidth(500)
         self.resize(540, 170)
         self.selected_index = 0
+        self.auxiliary_choice = None
+        self._auxiliary_language = auxiliary_language
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -249,6 +353,16 @@ class TrackSelectionDialog(QDialog):
         self.table.cellDoubleClicked.connect(self._select_row)
         layout.addWidget(self.table, 1)
 
+        if choose_auxiliary and len(streams) > 2:
+            label = QLabel(tr("aux_audio_reference"))
+            self.auxiliary_choice = _AuxiliaryTrackComboBox()
+            self.auxiliary_choice.setAccessibleName(label.text())
+            label.setBuddy(self.auxiliary_choice)
+            layout.addWidget(label)
+            layout.addWidget(self.auxiliary_choice)
+            self.table.currentCellChanged.connect(lambda *_: self._reset_auxiliary_choices(streams))
+            self.auxiliary_choice.currentIndexChanged.connect(self._update_auxiliary_button)
+
         self.remember_language_checkbox = None
         if allow_remember_language:
             self.remember_language_checkbox = QCheckBox(tr("batch_remember_reference_language"))
@@ -269,6 +383,28 @@ class TrackSelectionDialog(QDialog):
         btn_layout.addStretch()
         btn_layout.addWidget(self.btn_select)
         layout.addLayout(btn_layout)
+        if self.auxiliary_choice is not None:
+            self._reset_auxiliary_choices(streams)
+
+    def _reset_auxiliary_choices(self, streams):
+        combo = self.auxiliary_choice
+        if combo.property("dubbingIndex") == self.get_selected_index():
+            return
+        combo.setProperty("dubbingIndex", self.get_selected_index())
+        with QSignalBlocker(combo):
+            _populate_auxiliary_choices(combo, streams, self.get_selected_index(), confirm=True,
+                                        language=self._auxiliary_language)
+        self._update_auxiliary_button()
+
+    def _update_auxiliary_button(self):
+        self.btn_select.setEnabled(self.get_auxiliary_index() is not None)
+
+    def get_auxiliary_index(self):
+        return self.auxiliary_choice.currentData() if self.auxiliary_choice is not None else None
+
+    def accept(self):
+        if self.auxiliary_choice is None or self.get_auxiliary_index() is not None:
+            super().accept()
 
     def _update_remember_language(self, streams: list) -> None:
         known_language = bool(streams and audio_track_language(streams[self.get_selected_index()]))

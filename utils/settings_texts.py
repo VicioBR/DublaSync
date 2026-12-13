@@ -5,8 +5,13 @@ from utils.translations import get_idioma
 
 _TEXTS = {
     "pt": {
+        "storage": "Armazenamento e cache",
+        "storage_section": "Armazenamento",
+        "keyboard_shortcuts": "Atalhos de teclado",
         "subtitle": "Personalize o DublaSync em um só lugar.",
         "appearance": "Aparência e idioma", "theme": "Tema", "language": "Idioma",
+        "show_tooltips": "Mostrar dicas",
+        "show_tooltips_tip": "Mostra explicações ao passar o mouse sobre os controles. Desmarque para ocultar as dicas em todo o DublaSync.",
         "extraction": "Extração", "track_language": "Idioma preferido das trilhas (IETF)",
         "track_language_hint": "Define a tag IETF do botão na aba Extrair, como pt-BR, en-US ou pt-PT. A escolha é salva automaticamente, sem alterar o idioma da interface. Idiomas gerais incluem variantes; opções regionais exigem a região nos metadados. Português (Brasil) usa outras trilhas em português quando não há brasileiras.",
         "light": "Claro", "dark": "Escuro", "cobalt": "Cobalto",
@@ -24,8 +29,13 @@ _TEXTS = {
         "restore_hint": "Escolha quais opções restaurar na janela de confirmação.",
     },
     "en": {
+        "storage": "Storage and cache",
+        "storage_section": "Storage",
+        "keyboard_shortcuts": "Keyboard shortcuts",
         "subtitle": "Customize DublaSync in one place.",
         "appearance": "Appearance and language", "theme": "Theme", "language": "Language",
+        "show_tooltips": "Show tooltips",
+        "show_tooltips_tip": "Shows explanations when you hover over controls. Uncheck to hide tooltips throughout DublaSync.",
         "extraction": "Extraction", "track_language": "Preferred track language (IETF)",
         "track_language_hint": "Sets the IETF tag for the Extract tab button, such as pt-BR, en-US or pt-PT. Saved automatically without changing the interface language. General languages include variants; regional options require the region in the metadata. Portuguese (Brazil) uses other Portuguese tracks when no Brazilian tracks are found.",
         "light": "Light", "dark": "Dark", "cobalt": "Cobalt",
@@ -43,8 +53,13 @@ _TEXTS = {
         "restore_hint": "Choose which options to reset in the confirmation window.",
     },
     "es": {
+        "storage": "Almacenamiento y caché",
+        "storage_section": "Almacenamiento",
+        "keyboard_shortcuts": "Atajos de teclado",
         "subtitle": "Personalice DublaSync en un solo lugar.",
         "appearance": "Apariencia e idioma", "theme": "Tema", "language": "Idioma",
+        "show_tooltips": "Mostrar sugerencias",
+        "show_tooltips_tip": "Muestra explicaciones al pasar el puntero sobre los controles. Desmarque la opción para ocultar las sugerencias en todo DublaSync.",
         "extraction": "Extracción", "track_language": "Idioma preferido de las pistas (IETF)",
         "track_language_hint": "Define la etiqueta IETF del botón en Extraer, como pt-BR, en-US o pt-PT. Se guarda automáticamente sin cambiar el idioma de la interfaz. Los idiomas generales incluyen variantes; las opciones regionales requieren la región en los metadatos. Portugués (Brasil) usa otras pistas en portugués cuando no hay brasileñas.",
         "light": "Claro", "dark": "Oscuro", "cobalt": "Cobalto",

@@ -51,7 +51,7 @@ class PreviewIntervalControls(QWidget):
             field.setToolTip(_t("preview_current_tip"))
             field.textChanged.connect(lambda _text, edit=field: self._fit(edit))
             field.textEdited.connect(self.edited)
-            field.editingFinished.connect(lambda: dialog.preview.plan_changed(waveform_changed=False))
+            field.editingFinished.connect(dialog.preview.plan_changed)
             field.stepRequested.connect(
                 lambda direction, section, edit=field: self._step(edit, direction, section))
         self.load(dialog._active_row)
@@ -101,7 +101,7 @@ class PreviewIntervalControls(QWidget):
 
     def edited(self, *args):
         self.dialog._preview_intervals[self.dialog._active_row] = (self.start.text(), self.end.text())
-        self.dialog.preview.plan_changed(refresh=False, waveform_changed=False)
+        self.dialog.preview.plan_changed(refresh=False)
 
     def _step(self, edit, direction, section):
         value = _parse_time_text(edit.text())
@@ -111,7 +111,7 @@ class PreviewIntervalControls(QWidget):
         edit.setText(format_time(max(0., min(self.dialog._guide_dur, value + direction * step))))
         edit.select_section(section)
         self.edited()
-        self.dialog.preview.plan_changed(waveform_changed=False)
+        self.dialog.preview.plan_changed()
 
     def check(self):
         try:

@@ -6,24 +6,31 @@ from copy import deepcopy
 from datetime import datetime
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
+from shiboken6 import isValid
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame,
                                QHBoxLayout, QHeaderView, QLabel, QMessageBox, QScrollArea,
                                QPushButton, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ui.main_window import ResultLabel
+from ui.widgets.segmented_chart import SegmentedChartWidget
 from ui.styles import obter_estilo_botoes_global, tema_cobalto_ativo
 from utils.core_logic import format_elapsed_time
 from utils.audio_sync_texts import _as_tr
+from utils.media_preview_texts import preview_text
 from utils.number_format import format_milliseconds
 from utils.qt_worker_lifecycle import retire_worker
 from utils import sincronia_trechos as st
 from utils import trechos_emenda_copia as emenda_copia
 from utils import mkvtoolnix_handler as mth
+from utils.export_errors import export_disk_full, is_export_disk_full_notice
+from ui.dialogs.analysis_message import analysis_message_box
 from utils.output_directory import (
     OutputDirectoryError, sync_output_directory, sync_output_directory_for,
 )
 from utils.segmented_texts import tr
+from utils.manual_analysis import segmented_manual_result, usable_durations
+from ui.dialogs.inconclusive_analysis import confirm_manual_analysis
 from workers.trechos_worker import (TrechosAnaliseWorker, TrechosCorrecaoWorker,
                                     TrechosReplanejarWorker)
 from workers.audio_sync_worker import AudioSyncWorker
@@ -75,15 +82,24 @@ class SegmentedAnalysisPanel(QWidget):
                  dub_path: str, dub_idx: int, dub_dur: float, dub_stream: dict,
                  subtitle_tracks=(), log_cb=None, message_cb=None, success_cb=None,
                  choose_mode_cb=None, confirm_recode_cb=None, log_output_cb=None,
-                 technical_log_cb=None, output_path_resolver=None):
+                 technical_log_cb=None, output_path_resolver=None, *, reference_fps=0.0,
+                 reference_has_video=True, confirm_manual_cb=None, auxiliary=None, auxiliary_report=None,
+                 subtitle_sources=None):
         super().__init__(parent)
         self.setProperty("analysisScrollbars", True)
         self.video_path, self.video_idx, self.video_dur = video_path, video_idx, video_dur
+        self.reference_has_video = bool(reference_has_video)
+        self.reference_fps = reference_fps if self.reference_has_video else 0.0
         self.dub_path, self.dub_idx, self.dub_dur = dub_path, dub_idx, dub_dur
         self.dub_stream = dub_stream
         self.subtitle_tracks = tuple(subtitle_tracks)
         self.log_cb = log_cb
         self.message_cb = message_cb
+        self.confirm_manual_cb = confirm_manual_cb
+        self.auxiliary = auxiliary
+        self.auxiliary_report = auxiliary_report
+        self.subtitle_sources = subtitle_sources
+        self._inconclusive_diagnosis = False
         self.success_cb = success_cb
         self.choose_mode_cb = choose_mode_cb
         self.confirm_recode_cb = confirm_recode_cb
@@ -123,9 +139,22 @@ class SegmentedAnalysisPanel(QWidget):
         self.result.linkActivated.connect(self._on_link)
         scroll = QScrollArea()
         self.report_scroll = scroll
+        # O timer pertence ao relatório: sua destruição cancela o callback.
+        self._progress_scroll_timer = QTimer(scroll)
+        self._progress_scroll_timer.setSingleShot(True)
+        self._progress_scroll_timer.timeout.connect(self._scroll_progress_to_end)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(self.result)
+        report = QWidget()
+        report_layout = QVBoxLayout(report)
+        report_layout.setContentsMargins(0, 0, 0, 0)
+        report_layout.addWidget(self.result)
+        self.speed_chart = SegmentedChartWidget(report, self.is_dark)
+        self.speed_chart.hide()
+        report_layout.addWidget(self.speed_chart)
+        report_layout.addStretch(0)
+        report_layout.setStretch(0, 1)
+        scroll.setWidget(report)
         layout.addWidget(scroll, 1)
         self.selection_scroll = QScrollArea()
         self.selection_scroll.setWidgetResizable(True)
@@ -137,6 +166,9 @@ class SegmentedAnalysisPanel(QWidget):
         selection_header.addWidget(self.selection_title, 1)
         self.btn_review_checkpoints = QPushButton(tr("segmentada_checkpoints_abrir"))
         self.btn_review_checkpoints.clicked.connect(self._open_checkpoint_review)
+        from utils.shortcut_manager import ShortcutManager
+        self._keyboard_shortcuts = ShortcutManager(self)
+        self._keyboard_shortcuts.button("review_open", self.btn_review_checkpoints)
         selection_header.addWidget(self.btn_review_checkpoints)
         selection_layout.addLayout(selection_header)
         self.initial_offset = QLabel()
@@ -164,6 +196,7 @@ class SegmentedAnalysisPanel(QWidget):
     def set_theme(self, is_dark: bool):
         self.is_dark = is_dark
         self.result.set_theme(is_dark)
+        self.speed_chart.set_theme(is_dark)
         cobalt = is_dark and tema_cobalto_ativo()
         bg = "#101826" if cobalt else "#222223" if is_dark else "#fffdf8"
         header = "#182233" if cobalt else "#303033" if is_dark else "#f1e9db"
@@ -216,6 +249,7 @@ class SegmentedAnalysisPanel(QWidget):
             Qt.TextInteractionFlag.LinksAccessibleByMouse)
 
     def _set_report(self, text: str):
+        self._set_speed_chart_visible(False)
         self.result.setText(text)
         self._apply_report_text_color()
         self._allow_report_links()
@@ -245,18 +279,20 @@ class SegmentedAnalysisPanel(QWidget):
             for stamp, kind, message in self._progress_lines
         ]
         self._set_report("<span style='font-size:13px'>" + "<br>".join(lines) + "</span>")
-        QTimer.singleShot(0, self._scroll_progress_to_end)
+        if isValid(self._progress_scroll_timer):
+            self._progress_scroll_timer.start(0)
 
     def _scroll_progress_to_end(self):
-        if self._showing_progress:
-            bar = self.report_scroll.verticalScrollBar()
-            bar.setValue(bar.maximum())
+        if self._closing or not self._showing_progress or not isValid(self.report_scroll):
+            return
+        bar = self.report_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     def _show_message(self, level: str, title: str, text: str):
         if self.message_cb is not None:
             self.message_cb(level, title, text)
             return
-        box = QMessageBox(self)
+        box = analysis_message_box(self, self.window())
         box.setWindowTitle(title)
         box.setText(text)
         box.setIcon({
@@ -272,7 +308,8 @@ class SegmentedAnalysisPanel(QWidget):
     def _update_buttons(self):
         processing = self._busy() or self._review is not None
         busy = processing or self._checkpoint_review is not None
-        ready = bool(self.analysis and self.analysis["ops"]
+        ready = bool(self.analysis and (self.analysis["ops"] or self.analysis.get("initial_move_ms")
+                                        or self.analysis.get("initial_sync_applied"))
                      and not self.analysis.get("diagnostico",{}).get("requires_speed_correction"))
         self.btn_review_checkpoints.setEnabled(ready and not busy)
         if self.selection_table.isEnabled() == processing:
@@ -309,6 +346,7 @@ class SegmentedAnalysisPanel(QWidget):
         if self._busy() or self._review is not None or self._checkpoint_review is not None:
             return
         self._analysis_started = time.monotonic()
+        self._inconclusive_diagnosis = False
         self.analysis = None
         self._detected_analysis = None
         self._selected_ops.clear()
@@ -326,14 +364,27 @@ class SegmentedAnalysisPanel(QWidget):
         self._append_progress_line("step", tr("segmentada_analise_inicio"))
         worker = TrechosAnaliseWorker(
             self.video_path, self.video_idx, self.video_dur,
-            self.dub_path, self.dub_idx, self.dub_dur)
+            self.dub_path, self.dub_idx, self.dub_dur,
+            reference_has_video=self.reference_has_video,
+            subtitles=self.subtitle_sources,
+            **({"auxiliary": self.auxiliary} if self.auxiliary is not None else {}))
+        if self.auxiliary is not None and self.auxiliary_report is not None:
+            worker.auxiliary_diagnostic.connect(self.auxiliary_report)
+        if self.technical_log_cb is not None:
+            worker.subtitle_diagnostic.connect(self.technical_log_cb)
+        worker.subtitle_status.connect(self._on_progress)
         worker.finished.connect(self._on_analysis)
+        worker.inconclusive.connect(self._on_inconclusive)
         self._start_worker(worker)
 
-    def _on_progress(self, message: str, value: float):
+    def _on_progress(self, message: str, value: float | None = None):
         if self._closing:
             return
         self.status.setText(message)
+        if value is None:
+            if self._analysis_in_progress:
+                self._append_progress_line("progress", message)
+            return
         pct = max(0, min(100, int(value)))
         self.progress.setValue(pct)
         if self._analysis_in_progress and (
@@ -344,6 +395,11 @@ class SegmentedAnalysisPanel(QWidget):
             self._last_progress_message = message
             self._last_progress_pct = pct
 
+    @staticmethod
+    def _default_selection(result):
+        return {row for row, section in enumerate(result["trechos"][1:])
+                if "nivel_sugerido" not in section}
+
     def _on_analysis(self, result: dict):
         if self._closing:
             return
@@ -351,9 +407,9 @@ class SegmentedAnalysisPanel(QWidget):
         self._showing_progress = False
         self.analysis = result
         self._detected_analysis = deepcopy(result)
-        self._selected_ops = set(range(len(result["ops"])))
+        self._selected_ops = self._default_selection(result)
         self._cut_overrides = {}
-        self._fill_modes = {}
+        self._fill_modes = dict.fromkeys(self._selected_ops, "silencio")
         self.worker = None
         self.progress.setValue(100)
         self.progress.hide()
@@ -362,13 +418,17 @@ class SegmentedAnalysisPanel(QWidget):
         self.status.setText(tr("trechos_ui_concluido").format(tempo=elapsed))
         if result.get("diagnostico",{}).get("requires_speed_correction"):
             message = tr("seam_speed_first").format(factor=f'{result["diagnostico"]["speed_factor"]:.9f}')
-            self._set_report(html.escape(message))
+            if self._unified_window is None:
+                self._show_speed_diagnosis()
             if self.log_cb:
                 self.log_cb(message)
             if self._unified_window is not None:
                 self._unified_window.show_result()
         elif result["ops"]:
             if self._unified_window is not None:
+                if self.log_cb:
+                    _, log_text, _ = self._build_report()
+                    self.log_cb(log_text)
                 self._unified_window.show_result()
             else:
                 self._show_report()
@@ -381,11 +441,14 @@ class SegmentedAnalysisPanel(QWidget):
                         f"{result['descartes']} salto(s) descartado(s).")
         self._update_buttons()
 
-    def _show_report(self, write_log: bool = True):
-        _, log_text, data = st.resultado(
+    def _build_report(self):
+        return st.resultado(
             self.analysis["trechos"], self.analysis["ops"], self.analysis["dur"],
             selecionados=self._selected_ops, incluir_dados=True,
             cortes_ajustados=self._cut_overrides, modos=self._fill_modes)
+
+    def _show_report(self, write_log: bool = True):
+        _, log_text, data = self._build_report()
         self.selection_title.setText(data["titulo"])
         self.initial_offset.setText(tr("trechos_ui_atraso_inicial").format(
             v=format_milliseconds(self.analysis["trechos"][0]["nivel"] * 1000)))
@@ -455,7 +518,9 @@ class SegmentedAnalysisPanel(QWidget):
                     conference_item = QTableWidgetItem(conference)
                     conference_item.setToolTip(cells[3])
                     table.setItem(row, 6, conference_item)
-                if jumps.get(row, 0.0) > 0:
+                cut = self._cut_overrides.get(row, self.analysis["ops"][row][0])
+                if jumps.get(row, 0.0) > 0 and not st.quebra_no_silencio_inicial(
+                        cut, jumps[row], self.analysis["trechos"][row + 1]):
                     table.takeItem(row, 7)
                     combo = QComboBox(table)
                     for mode, key in (("auto", "trechos_preenchimento_auto"),
@@ -543,7 +608,7 @@ class SegmentedAnalysisPanel(QWidget):
         self.worker = None
         self._pending_selected = None
         if self._replan_after_review:
-            self._selected_ops = set(range(len(self.analysis["ops"])))
+            self._selected_ops = self._default_selection(self.analysis)
             self._cut_overrides = {}
             message += "\n" + tr("trechos_replano_review_reset")
         self._replan_after_review = False
@@ -568,6 +633,14 @@ class SegmentedAnalysisPanel(QWidget):
     def _show_speed_diagnosis(self):
         factor = self.analysis["diagnostico"]["speed_factor"]
         self._set_report(html.escape(tr("seam_speed_first").format(factor=f'{factor:.9f}')))
+        self.speed_chart.set_data(self.analysis, reference_fps=self.reference_fps)
+        self._set_speed_chart_visible(True)
+
+    def _set_speed_chart_visible(self, visible):
+        layout = self.speed_chart.parentWidget().layout()
+        layout.setStretch(0, int(not visible))
+        layout.setStretch(2, int(visible))
+        self.speed_chart.setVisible(visible)
 
     def retranslate_report(self):
         if self._unified_window is not None:
@@ -597,7 +670,8 @@ class SegmentedAnalysisPanel(QWidget):
             self._checkpoint_review.raise_()
             self._checkpoint_review.activateWindow()
             return
-        if self._busy() or self._review is not None or not self.analysis or not self.analysis["ops"]:
+        if (self._busy() or self._review is not None or not self.analysis
+                or not (self.analysis["ops"] or self.analysis.get("manual_review"))):
             return
         from ui.dialogs.segmented_checkpoint_dialog import SegmentedCheckpointDialog
         from utils.segmented_checkpoints import SegmentedCheckpointPlan
@@ -610,11 +684,15 @@ class SegmentedAnalysisPanel(QWidget):
                 video_path=self.video_path, video_idx=self.video_idx, video_dur=self.video_dur,
                 dub_path=self.dub_path, dub_idx=self.dub_idx,
                 dubbed_start=st.inicio_faixa(self.dub_path, self.dub_idx),
-                fill_modes=self._fill_modes, technical_log_cb=self.technical_log_cb)
+                fill_modes=self._fill_modes, technical_log_cb=self.technical_log_cb,
+                reference_fps=self.reference_fps, dubbed_stream=self.dub_stream,
+                reference_has_video=self.reference_has_video)
         except (ValueError, OSError) as error:
             self._show_message("aviso", tr("popup_aviso"), str(error))
             return
         self._checkpoint_review = review
+        review._auxiliary_reference = self.auxiliary
+        review._subtitle_sources = self.subtitle_sources
         review.setWindowModality(Qt.WindowModality.NonModal)
         review.finished.connect(lambda code: self._on_checkpoint_review_finished(review, code))
         self._update_buttons()
@@ -633,6 +711,7 @@ class SegmentedAnalysisPanel(QWidget):
         self._checkpoint_review = None
         if code == QDialog.DialogCode.Accepted and review.revised_plan is not None:
             self.analysis, self._cut_overrides, self._selected_ops, self._fill_modes = review.revised_plan
+            self._detected_analysis = review._plan.detected
             self._show_report()
             self.status.setText(tr("segmentada_checkpoints_devolvido"))
         review.deleteLater()
@@ -668,9 +747,10 @@ class SegmentedAnalysisPanel(QWidget):
             self._cut_overrides = {}
             try:
                 st.plano_selecionado(self.analysis["trechos"], self.analysis["ops"],
-                                    self._selected_ops, self.analysis["dur_dub"])
+                                    self._selected_ops, self.analysis["dur_dub"],
+                                    inicio_ref=self.analysis["inicio_ref"])
             except ValueError:
-                self._selected_ops = set(range(len(self.analysis["ops"])))
+                self._selected_ops = self._default_selection(self.analysis)
                 self._show_message("aviso", tr("popup_aviso"), tr("trechos_plano_invalido"))
             if len(self._selected_ops) < len(self.analysis["ops"]):
                 self._begin_replan(set(self._selected_ops), after_review=True)
@@ -681,16 +761,19 @@ class SegmentedAnalysisPanel(QWidget):
     def _unique_output(self, extension: str) -> str:
         try:
             directory = str(sync_output_directory_for(self.video_path))
-        except OutputDirectoryError:
+        except OutputDirectoryError as exc:
+            if self._show_output_disk_full(exc, extension):
+                return ""
             directory = ""
         if not directory or not os.access(directory, os.W_OK):
-            directory = QFileDialog.getExistingDirectory(self, tr("btn_escolher_pasta"))
+            directory = QFileDialog.getExistingDirectory(self.window(), tr("btn_escolher_pasta"))
             if not directory:
                 return ""
             try:
                 directory = str(sync_output_directory(directory))
             except OutputDirectoryError as exc:
-                QMessageBox.warning(self, tr("output_folder_error_title"), str(exc))
+                if not self._show_output_disk_full(exc, extension):
+                    self._show_message("aviso", tr("output_folder_error_title"), str(exc))
                 return ""
         stem = os.path.splitext(os.path.basename(self.video_path))[0]
         name = f"{stem}_sync"
@@ -703,19 +786,32 @@ class SegmentedAnalysisPanel(QWidget):
             number += 1
         return path
 
+    def _show_output_disk_full(self, error, extension):
+        failure = export_disk_full(error)
+        if failure is None:
+            return False
+        if self.technical_log_cb is not None:
+            self.technical_log_cb(f"[QUEBRAS] Falha ao preparar a pasta de saída - {failure}")
+        self._show_message("erro", tr("export_disk_full_title"), failure.notice(audio_only=extension != ".mkv"))
+        return True
+
     def _corrigir(self, audio_only: bool, mode: str = None):
+        if not audio_only and not self.reference_has_video:
+            return
         if self.analysis and self.analysis.get("diagnostico",{}).get("requires_speed_correction"):
             self._show_message("aviso",tr("popup_aviso"),tr("seam_speed_first").format(
                 factor=f'{self.analysis["diagnostico"]["speed_factor"]:.9f}'))
             return
         if (self._busy() or self._review is not None or self._checkpoint_review is not None
-                or not self.analysis or not self.analysis["ops"]):
+                or not self.analysis or not (self.analysis["ops"] or self.analysis.get("initial_move_ms")
+                                             or self.analysis.get("initial_sync_applied")
+                                             or self.analysis.get("constant_offset_review"))):
             return
         new_attempt = mode is None
         try:
             trechos_aplicados, ops_aplicadas, _, saltos = st.plano_selecionado(
                 self.analysis["trechos"], self.analysis["ops"], self._selected_ops,
-                self.analysis["dur_dub"], self._cut_overrides)
+                self.analysis["dur_dub"], self._cut_overrides, inicio_ref=self.analysis["inicio_ref"])
         except ValueError as error:
             self._show_message("aviso", tr("popup_aviso"), str(error))
             return
@@ -730,6 +826,12 @@ class SegmentedAnalysisPanel(QWidget):
             self._show_message("aviso", tr("popup_aviso"), _as_tr(
                 "falha_props", "Não foi possível ler as propriedades de áudio do arquivo dublado."))
             return
+        moves = self.analysis.get("audio_moves", ())
+        initial_move_ms = self.analysis.get("initial_move_ms", 0)
+        if (moves or initial_move_ms) and mode == "copy":
+            if self.confirm_recode_cb is None or not self.confirm_recode_cb(preview_text("move_audio_reencode")):
+                return
+            mode = "reencode"
         strategy = emenda_copia.estrategia(source_props, self.dub_path) if mode == "copy" else None
         if mode == "copy" and strategy is None:
             if self.confirm_recode_cb is None or not self.confirm_recode_cb(
@@ -758,14 +860,15 @@ class SegmentedAnalysisPanel(QWidget):
         self._correction_started = time.monotonic()
         self.progress.show()
         self.progress.setValue(0)
-        offset = self.analysis["trechos"][0]["nivel"] + self.analysis["inicio_ref"]
+        initial_count = st.separar_quebras_iniciais(trechos_aplicados, ops_aplicadas)
+        offset = trechos_aplicados[initial_count]["nivel"] + self.analysis["inicio_ref"]
         worker = TrechosCorrecaoWorker(
             self.video_path, self.video_dur, self.dub_path, source_props,
-            self.dub_idx, ops_aplicadas, offset, self.analysis["dur_dub"],
+            self.dub_idx, ops_aplicadas[initial_count:], offset, self.analysis["dur_dub"],
             output, self.video_idx, self.analysis["inicio_ref"],
-            trechos_aplicados, audio_only, self.subtitle_tracks, mode,
-            [self._fill_modes.get(i, "auto") for i in saltos],
-            use_mkvtoolnix=use_mkvtoolnix)
+            trechos_aplicados[initial_count:], audio_only, self.subtitle_tracks, mode,
+            [self._fill_modes.get(i, "auto") for i in tuple(saltos)[initial_count:]],
+            use_mkvtoolnix=use_mkvtoolnix, audio_moves=moves, initial_move_ms=initial_move_ms)
         self._correction_audio_only = audio_only
         worker.finished.connect(self._on_corrected)
         worker.copy_unavailable.connect(self._on_copy_unavailable)
@@ -822,6 +925,38 @@ class SegmentedAnalysisPanel(QWidget):
         else:
             self._show_message("sucesso", tr("popup_sucesso"), path)
 
+    def _on_inconclusive(self):
+        if self._closing or not self._analysis_in_progress:
+            return
+        title = tr("analysis_inconclusive_title")
+        message = tr("analysis_inconclusive_message")
+        self._append_progress_line("warn", message)
+        self._inconclusive_diagnosis = True
+        self._analysis_in_progress = False
+        self._showing_progress = False
+        self.worker = None
+        self.progress.hide()
+        self.status.setText(title)
+        if self.log_cb:
+            self.log_cb(f"[{title}] {message}")
+        # A atualização de estado pode fechar a janela de progresso, então a
+        # decisão precisa ocorrer antes dela. Nenhuma base acústica é reaproveitada.
+        if usable_durations(self.video_dur, self.dub_dur):
+            confirm = self.confirm_manual_cb or (lambda: confirm_manual_analysis(self))
+            if confirm() and not self._closing:
+                reference_start = st.inicio_faixa(self.video_path, self.video_idx)
+                dubbed_start = st.inicio_faixa(self.dub_path, self.dub_idx)
+                self.analysis = segmented_manual_result(
+                    self.video_dur, self.dub_dur, reference_start, dubbed_start)
+                self._detected_analysis = deepcopy(self.analysis)
+                if self._unified_window is not None:
+                    self._unified_window.show_result()
+                else:
+                    self._open_checkpoint_review()
+        else:
+            self._show_message("aviso", title, message)
+        self._update_buttons()
+
     def _on_error(self, message: str):
         if self._closing:
             return
@@ -831,13 +966,15 @@ class SegmentedAnalysisPanel(QWidget):
             self._analysis_in_progress = False
         self.worker = None
         cancelled = message == tr("op_cancelada_usuario")
+        disk_full = is_export_disk_full_notice(message)
         self.progress.hide()
-        self.status.setText(tr("cancelado" if cancelled else "falha_operacao"))
+        self.status.setText(message.splitlines()[0] if disk_full
+                            else tr("cancelado" if cancelled else "falha_operacao"))
         self._update_buttons()
         if self.log_cb:
             self.log_cb(f"[{tr('segmentada_btn')}] {message}")
         if not cancelled:
-            self._show_message("erro", tr("popup_erro"), message)
+            self._show_message("erro", tr("export_disk_full_title" if disk_full else "popup_erro"), message)
 
     def _cancelar(self):
         if self._checkpoint_review is not None:
@@ -852,6 +989,8 @@ class SegmentedAnalysisPanel(QWidget):
 
     def closeEvent(self, event):
         self._closing = True
+        if isValid(self._progress_scroll_timer):
+            self._progress_scroll_timer.stop()
         if self._checkpoint_review is not None:
             self._checkpoint_review.reject()
         if self._review is not None:

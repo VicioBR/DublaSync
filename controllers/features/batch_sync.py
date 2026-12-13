@@ -6,13 +6,15 @@ import os
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QThread, QTimer, Slot
 from PySide6.QtWidgets import QMessageBox
 
 from ui.components import TrackSelectionDialog
 from ui.dialogs.sync_options import FilterSelectionDialog
 from utils.core_logic import get_ffmpeg_audio_encoders, get_file_info, select_audio_output
 from utils.audio_track_language import audio_track_language
+from utils.auxiliary_audio_reference import AuxiliaryReference
+from utils.subtitle_evidence import SubtitleSource, SubtitleSources, subtitle_path_keys
 from utils.output_directory import OutputDirectoryError, sync_output_directory_for
 from utils.fps_catalog import format_fps, nearest_fps_conversion
 from utils.subtitles import SubtitleManager, tempo_to_float
@@ -23,7 +25,8 @@ from utils import mkvtoolnix_handler as mth
 from workers.audio_sync_worker import AudioSyncWorker
 from workers.tasks import FFmpegWorker, SyncWorker
 from controllers.features.batch_project import BatchProjectController
-from utils.batch_project import file_signature
+from utils.batch_project import file_signature, analysis_sources_current
+from utils.output_files import safe_output_destination, source_collision
 
 
 def _nearest_conversion(speed_factor: float):
@@ -66,6 +69,37 @@ def _should_show_success_dialog(
     )
 
 
+class BatchMetadataWorker(QThread):
+    """Read both source metadata sets off the GUI thread; no widgets here."""
+
+    def __init__(self, reference: str, dubbing: str):
+        super().__init__()
+        self.reference = reference
+        self.dubbing = dubbing
+        self.result = None
+        self.error = None
+
+    def cancel(self):
+        self.requestInterruption()
+
+    def run(self):
+        try:
+            paths = (self.reference, self.dubbing)
+            signatures = {path: file_signature(path) for path in paths}
+            metadata = []
+            for path in paths:
+                if self.isInterruptionRequested():
+                    return
+                metadata.append(get_file_info(path, cancel_check=self.isInterruptionRequested))
+            if not self.isInterruptionRequested():
+                self.result = (signatures, *metadata)
+        except InterruptedError:
+            if not self.isInterruptionRequested():
+                self.error = tr("batch_cancelled")
+        except Exception as exc:
+            self.error = str(exc)
+
+
 class BatchSyncController(QObject):
     """Analisa e processa a fila, mantendo apenas um worker ativo por vez."""
 
@@ -81,10 +115,13 @@ class BatchSyncController(QObject):
         self.tab.cancel_requested.connect(self.cancel)
         self.project_controller = BatchProjectController(view)
         self._queue: list[dict] = []
+        self._subtitle_reference_excludes = frozenset()
         self._index = 0
         self._mode = ""
         self._action = ""
         self._current: dict | None = None
+        self._preparing_auxiliary = False
+        self._prepared_auxiliary = None
         self._worker = None
         self._retiring_workers: list[object] = []
         self._selected_filter: str | None = None
@@ -98,6 +135,7 @@ class BatchSyncController(QObject):
         self._success_count = 0
         self._error_count = 0
         self._output_paths: list[str] = []
+        self._published_outputs: set[str] = set()
         self._overwrite_all = False
         self._started_at: float | None = None
 
@@ -116,6 +154,8 @@ class BatchSyncController(QObject):
         self._mode = ""
         self._action = ""
         self._current = None
+        self._preparing_auxiliary = False
+        self._prepared_auxiliary = None
         self._selected_filter = None
         self._reference_audio_language = None
         self._dubbed_audio_language = None
@@ -124,6 +164,7 @@ class BatchSyncController(QObject):
         self._success_count = 0
         self._error_count = 0
         self._output_paths = []
+        self._published_outputs.clear()
         self._overwrite_all = False
         self._started_at = None
 
@@ -190,6 +231,10 @@ class BatchSyncController(QObject):
                 return
         self.tab.clear_output_folder()
         self._queue = [dict(item) for item in queue]
+        self._subtitle_reference_excludes = subtitle_path_keys(
+            path for pair in self._queue for path in pair.get("subtitles", ()))
+        self._preparing_auxiliary = mode == "analysis" and any(item.get("auxiliary_enabled") for item in queue)
+        self._prepared_auxiliary = {} if self._preparing_auxiliary else None
         self._index = 0
         self._mode = mode
         self._action = action
@@ -204,6 +249,7 @@ class BatchSyncController(QObject):
         self._success_count = 0
         self._error_count = 0
         self._output_paths = []
+        self._published_outputs.clear()
         self._overwrite_all = False
         self._started_at = monotonic()
         if mode == "analysis":
@@ -235,6 +281,9 @@ class BatchSyncController(QObject):
         else:
             self._finish_queue(tr("batch_cancelled"))
 
+    def shutdown_pending(self) -> bool:
+        return self._running or bool(self._retiring_workers)
+
     def _wait_for_cancelled_worker(self) -> None:
         worker = self._worker
         if worker is not None and worker.isRunning():
@@ -255,6 +304,11 @@ class BatchSyncController(QObject):
             return
         self._cleanup_temporary_audio()
         if self._index >= len(self._queue):
+            if self._preparing_auxiliary:
+                self._preparing_auxiliary = False
+                self._index = 0
+                QTimer.singleShot(0, self._start_next)
+                return
             summary_key = (
                 "batch_analysis_finished_summary"
                 if self._mode == "analysis"
@@ -270,14 +324,51 @@ class BatchSyncController(QObject):
         if self._mode == "processing":
             self._process_analyzed_current()
             return
+        if self._prepared_auxiliary is not None and not self._preparing_auxiliary:
+            if self._index not in self._prepared_auxiliary:
+                self._index += 1
+                QTimer.singleShot(0, self._start_next)
+            elif not analysis_sources_current(self._current):
+                self._fail_current(tr("batch_error_analysis_stale"))
+            else:
+                self._start_analysis_worker(self._prepared_auxiliary[self._index])
+            return
         self.tab.set_job_status(reference, tr("batch_status_analyzing"))
-        self._set_progress(tr("batch_status_analyzing_file").format(file=Path(reference).name), 0)
+        progress = (f"{tr('aux_batch_tracks')} - {Path(reference).name}" if self._preparing_auxiliary
+                    else tr("batch_status_analyzing_file").format(file=Path(reference).name))
+        self._set_progress(progress, 0)
+        worker = BatchMetadataWorker(reference, self._current["dubbing"])
+        self._worker = worker
+        worker.finished.connect(self._metadata_finished)
         try:
-            source_signatures = {
-                path: file_signature(path) for path in (reference, self._current["dubbing"])
-            }
-            reference_dur, reference_fps, reference_data, reference_streams = get_file_info(reference)
-            dubbed_dur, _, dubbed_data, dubbed_streams = get_file_info(self._current["dubbing"])
+            worker.start()
+        except Exception as exc:
+            self._fail_current(str(exc))
+
+    @Slot()
+    def _metadata_finished(self) -> None:
+        self._accept_metadata_worker(self.sender())
+
+    def _accept_metadata_worker(self, worker) -> None:
+        if worker is None or worker is not self._worker or self._cancelled or not self._running or not self._current:
+            return
+        result, error = worker.result, worker.error
+        self._retire_current_worker()
+        if result is None:
+            self._fail_current(error or tr("batch_cancelled"))
+            return
+        self._continue_analysis_with_metadata(result)
+
+    def _continue_analysis_with_metadata(self, result) -> None:
+        if self._cancelled or not self._running or not self._current:
+            return
+        current = self._current
+        queue = self._queue
+        reference = current["reference"]
+        try:
+            source_signatures, reference_info, dubbed_info = result
+            reference_dur, reference_fps, reference_data, reference_streams = reference_info
+            dubbed_dur, _, dubbed_data, dubbed_streams = dubbed_info
             if not reference_streams:
                 raise RuntimeError(tr("batch_error_reference_without_audio"))
             if not dubbed_streams:
@@ -286,12 +377,25 @@ class BatchSyncController(QObject):
                 stream.get("codec_type") == "video" for stream in reference_data.get("streams", [])
             )
             reference_index = self._select_track(reference_streams, reference, "batch_reference_track_title")
+            if self._cancelled or not self._running or self._queue is not queue or self._current is not current:
+                return
             if reference_index is None:
                 self.cancel()
                 return
-            dubbed_index = self._select_track(
-                dubbed_streams, self._current["dubbing"], "batch_dubbing_track_title"
-            )
+            selected_auxiliary = -1
+            if current.get("auxiliary_enabled") and len(dubbed_streams) > 2:
+                dialog = TrackSelectionDialog(
+                    dubbed_streams, self.view, choose_auxiliary=True,
+                    auxiliary_language=audio_track_language(reference_streams[reference_index]))
+                dialog.setWindowTitle(tr("batch_dubbing_track_title").format(file=Path(current["dubbing"]).name))
+                dubbed_index = dialog.get_selected_index() if dialog.exec() else None
+                selected_auxiliary = dialog.get_auxiliary_index()
+            else:
+                dubbed_index = self._select_track(dubbed_streams, current["dubbing"], "batch_dubbing_track_title")
+                if current.get("auxiliary_enabled") and len(dubbed_streams) == 2:
+                    selected_auxiliary = -2
+            if self._cancelled or not self._running or self._queue is not queue or self._current is not current:
+                return
             if dubbed_index is None:
                 self.cancel()
                 return
@@ -304,11 +408,31 @@ class BatchSyncController(QObject):
                 "dubbed_duration": dubbed_dur,
                 "dubbed_index": dubbed_index,
                 "dubbed_stream": dubbed_streams[dubbed_index],
+                "_subtitle_sources": SubtitleSources(
+                    SubtitleSource.from_media(reference, metadata=reference_info, discover=True),
+                    SubtitleSource.from_media(current["dubbing"], current.get("subtitles", ()), dubbed_info),
+                    reference_excludes=self._subtitle_reference_excludes),
             })
+            auxiliary = AuxiliaryReference.from_selection(
+                reference, reference_index, reference_info,
+                current["dubbing"], dubbed_index, dubbed_info, selected_auxiliary)
+            if auxiliary is not None:
+                current["auxiliary_index"] = auxiliary.auxiliary.index
         except Exception as exc:
-            self._fail_current(str(exc))
+            if self._running and not self._cancelled and self._queue is queue and self._current is current:
+                self._fail_current(str(exc))
             return
 
+        if self._preparing_auxiliary:
+            self._prepared_auxiliary[self._index] = auxiliary
+            self._index += 1
+            QTimer.singleShot(0, self._start_next)
+            return
+        self._start_analysis_worker(auxiliary)
+
+    def _start_analysis_worker(self, auxiliary):
+        reference = self._current["reference"]
+        self.tab.set_job_status(reference, tr("batch_status_analyzing"))
         worker = SyncWorker(
             reference,
             self._current["dubbing"],
@@ -316,12 +440,27 @@ class BatchSyncController(QObject):
             self._current["dubbed_duration"],
             self._current["reference_index"],
             self._current["dubbed_index"],
+            subtitles=self._current.get("_subtitle_sources"),
+            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
         )
         self._worker = worker
+        if auxiliary is not None:
+            worker.auxiliary_diagnostic.connect(self._log_auxiliary)
+        worker.subtitle_diagnostic.connect(self._log_subtitles)
         worker.progress.connect(self._analysis_progress)
         worker.finished.connect(self._analysis_finished)
         worker.error.connect(self._fail_current)
         worker.start()
+
+    @Slot(str, str)
+    def _log_auxiliary(self, status, message):
+        if self.sender() is self._worker and self._running and not self._cancelled:
+            self._log_technical(message)
+
+    @Slot(str)
+    def _log_subtitles(self, message):
+        if self.sender() is self._worker and self._running and not self._cancelled:
+            self._log_technical(message)
 
     def _select_track(self, streams: list[dict], path: str, title_key: str) -> int | None:
         preference = {
@@ -365,6 +504,9 @@ class BatchSyncController(QObject):
 
     def _analysis_finished(self, result: dict) -> None:
         if self._cancelled or not self._current:
+            return
+        if "auxiliary_index" in self._current and not analysis_sources_current(self._current):
+            self._fail_current(tr("batch_error_analysis_stale"))
             return
         self._retire_current_worker()
         self._current["analysis"] = result
@@ -416,6 +558,10 @@ class BatchSyncController(QObject):
     def _process_analyzed_current(self) -> None:
         if not self._current or not self._current.get("analysis_ok"):
             self._fail_current(tr("batch_error_analysis_required"))
+            return
+        if not analysis_sources_current(self._current):
+            self.tab.invalidate_stale_analysis(self._current["reference"])
+            self._fail_current(tr("batch_error_analysis_stale"))
             return
         if self._action == "video" and not self._current.get("reference_has_video"):
             self._fail_current(tr("mkv_erro_sem_video"))
@@ -477,18 +623,11 @@ class BatchSyncController(QObject):
         if self._cancelled or not self._current:
             return
         self._retire_current_worker()
-        try:
-            duration, _, _, streams = get_file_info(path)
-            if not streams:
-                raise RuntimeError(tr("batch_error_dubbing_without_audio"))
-        except Exception as exc:
-            self._fail_current(str(exc))
-            return
         self.tab.set_job_status(self._current["reference"], tr("batch_status_reanalyzing"))
         self._log_batch("step", tr("batch_status_reanalyzing"))
         worker = SyncWorker(
             self._current["reference"], path,
-            self._current["reference_duration"], duration,
+            self._current["reference_duration"], None,
             self._current["reference_index"], 0,
         )
         self._worker = worker
@@ -499,6 +638,10 @@ class BatchSyncController(QObject):
 
     def _start_final_output(self, audio_source: str, audio_index: int, offset: float) -> None:
         if self._cancelled or not self._current:
+            return
+        if not analysis_sources_current(self._current):
+            self.tab.invalidate_stale_analysis(self._current["reference"])
+            self._fail_current(tr("batch_error_analysis_stale"))
             return
         self._retire_current_worker()
         self._current["final_offset"] = offset
@@ -582,6 +725,7 @@ class BatchSyncController(QObject):
             audio_index,
             subtitles,
         )
+        worker.protected_sources = self._protected_paths()
         self._worker = worker
         self.tab.set_job_status(self._current["reference"], tr("batch_status_syncing_video"))
         self._log_batch("step", tr("log_mkvtoolnix_iniciando"))
@@ -608,7 +752,21 @@ class BatchSyncController(QObject):
             return
         self._retire_current_worker()
         self._log_batch("warning", tr("log_mkvtoolnix_fallback"))
-        QTimer.singleShot(0, lambda: self._start_video_output_ffmpeg(*request))
+        queue, current, index = self._queue, self._current, self._index
+        QTimer.singleShot(0, lambda: self._run_mux_fallback(queue, current, index, request))
+
+    def _run_mux_fallback(self, queue, current, index, request):
+        if (not self._running or self._cancelled or self._queue is not queue
+                or self._current is not current or self._index != index or self._worker is not None):
+            return
+        if not analysis_sources_current(current):
+            self.tab.invalidate_stale_analysis(current["reference"])
+            self._fail_current(tr("batch_error_analysis_stale"))
+            return
+        try:
+            self._start_video_output_ffmpeg(*request)
+        except Exception as exc:
+            self._fail_current(str(exc))
 
     def _start_audio_output(self, audio_source: str, audio_index: int, offset: float) -> None:
         extension = AudioSyncWorker.get_output_extension(audio_source, audio_index)
@@ -620,6 +778,7 @@ class BatchSyncController(QObject):
             return
         self._set_active_log_output(output)
         worker = AudioSyncWorker(audio_source, audio_index, offset * 1000.0, str(output))
+        worker.protected_sources = self._protected_paths()
         self._worker = worker
         self.tab.set_job_status(self._current["reference"], tr("batch_status_syncing_audio"))
         worker.progress.connect(self._final_progress)
@@ -632,7 +791,7 @@ class BatchSyncController(QObject):
 
     def _request_audio_recode(self, info: object) -> None:
         worker = self._worker
-        if not isinstance(worker, AudioSyncWorker):
+        if self._cancelled or not isinstance(worker, AudioSyncWorker):
             return
         message = QMessageBox(self.view)
         message.setIcon(QMessageBox.Icon.Question)
@@ -645,13 +804,14 @@ class BatchSyncController(QObject):
 
     def _request_audio_output_path(self, desired_path: str) -> None:
         worker = self._worker
-        if isinstance(worker, AudioSyncWorker):
+        if not self._cancelled and isinstance(worker, AudioSyncWorker):
             selected = self._resolve_output_path(Path(desired_path))
             worker.select_output_path(str(selected) if selected is not None else None)
 
     def _audio_output_finished(self, output: str) -> None:
         if self._cancelled or not self._current:
             return
+        self._published_outputs.add(str(Path(output).resolve()))
         self._retire_current_worker()
         self._set_active_log_output(Path(output))
         try:
@@ -675,6 +835,7 @@ class BatchSyncController(QObject):
     def _start_final_worker(self, command: list[str], output: str, stage: str) -> None:
         self.tab.set_job_status(self._current["reference"], tr("batch_status_syncing_video"))
         worker = FFmpegWorker(command, self._current["reference_duration"], output, stage)
+        worker.protected_sources = self._protected_paths()
         self._worker = worker
         worker.progress.connect(self._final_progress)
         worker.finished.connect(self._complete_current)
@@ -689,6 +850,7 @@ class BatchSyncController(QObject):
         self._cleanup_generated_subtitles()
         self._success_count += 1
         resolved_output = str(Path(output).resolve())
+        self._published_outputs.add(resolved_output)
         if resolved_output not in self._output_paths:
             self._output_paths.append(resolved_output)
         if len(self._output_paths) == 1:
@@ -769,6 +931,8 @@ class BatchSyncController(QObject):
             message += tr("batch_elapsed_suffix").format(elapsed=elapsed)
         self._started_at = None
         self._running = False
+        self._preparing_auxiliary = False
+        self._prepared_auxiliary = None
         self._reference_audio_language = None
         self._dubbed_audio_language = None
         self._retire_current_worker()
@@ -838,8 +1002,32 @@ class BatchSyncController(QObject):
             except OSError:
                 pass
 
+    def _protected_sources(self) -> tuple:
+        """Fontes de toda a fila, não apenas do item em processamento."""
+        sources = []
+        for item in self._queue:
+            sources.extend((item.get("reference"), item.get("dubbing")))
+            for subtitle in item.get("subtitles", ()):
+                sources.extend(SubtitleManager.related_paths(subtitle))
+        return tuple(sources)
+
+    def _protected_paths(self) -> tuple:
+        return (*self._protected_sources(), *self._published_outputs)
+
+    def _avoid_output_collision(self, desired: Path) -> Path:
+        sources = self._protected_sources()
+        protected = safe_output_destination(desired, (*sources, *self._published_outputs))
+        if protected != desired:
+            message = ("output_source_protected" if source_collision(desired, sources)
+                       else "batch_output_already_published")
+            self._log_batch("warning", tr(message).format(path=protected))
+        return protected
+
     def _resolve_output_path(self, desired: Path) -> Path | None:
         """Usa a confirmação de colisão da aba Sincronizador para cada item."""
+        protected = self._avoid_output_collision(desired)
+        if protected != desired:
+            return protected
         if self._overwrite_all or not desired.exists():
             return desired
         controller = getattr(self.view, "controller", None)
@@ -849,7 +1037,7 @@ class BatchSyncController(QObject):
                 on_overwrite_all=lambda: setattr(self, "_overwrite_all", True),
             )
             if selected:
-                return Path(selected)
+                return self._avoid_output_collision(Path(selected))
             self.cancel()
             return None
         return desired

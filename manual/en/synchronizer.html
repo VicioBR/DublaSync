@@ -1,0 +1,51 @@
+<h1>Sync analysis and output</h1>
+<p>Use <b>Analyze Sync</b> to estimate offset and speed differences between the sources. The report guides the creation of a separate audio track or an MKV video with the dub.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>On this page</b></p>
+  <p><a href="#synchronizer.offsets">Constant, drift, and intermittent offsets</a></p>
+  <p><a href="#synchronizer.report">Read the report</a></p>
+  <p><a href="#synchronizer.audio">Synchronize Audio</a></p>
+  <p><a href="#synchronizer.video">Synchronize Video</a></p>
+  <p><a href="#synchronizer.troubleshooting">Troubleshooting</a></p>
+</td></tr></table>
+
+<h2><a name="synchronizer.offsets"></a>Constant, drift, and intermittent offsets</h2>
+<table width="100%" cellspacing="0" cellpadding="6" border="1">
+  <tr><th>Pattern</th><th>How to recognize it</th><th>Where to review</th></tr>
+  <tr><td>Constant offset</td><td>Dubbed speech is about 200 ms late both near the start and near the end.</td><td>Confirm the reported offset and use a global adjustment.</td></tr>
+  <tr><td>Drift offset</td><td>The audio starts aligned, then falls farther behind as the film progresses.</td><td>Check the speed factor and estimated FPS conversion. Speed correction may require another analysis.</td></tr>
+  <tr><td>Intermittent offset</td><td>Speech timing jumps after an omitted scene. A later break may change the offset again.</td><td>Open <a href="help:introduction.temporal">Temporal</a> or <a href="help:introduction.segmented">Segmented Analysis</a> and listen on both sides of the <a href="help:checkpoints">checkpoints</a>.</td></tr>
+</table>
+<p><img src="help-image:sync-offsets-en" width="1008" alt="Green constant offset at +200 ms, blue upward speed drift from 0 to +300 ms, and red intermittent offset with jumps at 3 and 7 minutes. All three charts mark Start, End, and the alignment line at 0 ms."></p>
+<p class="figure-caption">Examples of offsets measured against the original audio. The dashed line at 0 ms marks alignment. Positive values mean the dub arrives late and negative values mean it arrives early. The drift shown is a growing delay. When drift goes in the other direction, the dub arrives progressively earlier.</p>
+<p>These patterns can occur together. Compare recognizable events near the start, middle, and end. Use <b>Original audio</b> for listening and comparison. Apply corrections, breaks, and movements to <b>Adjusted dub</b>.</p>
+
+<h2><a name="synchronizer.report"></a>Read the sync report</h2>
+<p><img src="help-image:app-analysis-result" width="1050" alt="Sync report with callouts on the completed analysis and the audio and video output buttons"></p>
+<p class="figure-caption">The example shows matching speeds and a start correction of about -167 ms.</p>
+<ol>
+  <li><b>Report.</b> Check each file’s duration, the reference FPS when available, the initial offset, and the speed difference. Different credits or cuts can also affect duration. Use the speed factor and the alignment evidence to interpret the result.</li>
+  <li><b>Synchronize Audio.</b> Writes the adjusted track as a separate file. A speed difference opens a filter and correction workflow.</li>
+  <li><b>Synchronize Video.</b> Writes an MKV containing the reference video and the synchronized dub. The button requires an analysis result and a reference with video.</li>
+</ol>
+<p>A reported FPS conversion estimates the relationship between the two speeds. When the report shows an unusual difference, verify the cut and whether the factor is reasonable before applying it. If <b>Show command line</b> appears, use it to inspect the correction command provided by the app.</p>
+
+<h2><a name="synchronizer.audio"></a>Synchronize Audio</h2>
+<p><img src="help-image:app-audio-offset" width="470" alt="Synchronize Audio dialog with the millisecond adjustment field marked"></p>
+<p class="figure-caption">1. Check the adjustment in milliseconds. The field uses the analysis value when a result is available.</p>
+<ol>
+  <li>Click <b>Synchronize Audio</b>. In the adjustment dialog, a positive value delays the track by adding silence at the start. A negative value advances it by removing audio from the start. Use 0 to obtain the track without changing its timing when its speed already matches.</li>
+  <li>If the analysis reports a speed difference, choose <b>Rubberband</b> or <b>Atempo</b>. Use Atempo when Rubberband is unavailable in FFmpeg. In <b>Speed Adjustment</b>, review the detected factor, select an FPS conversion or enter a custom value, and check the estimated duration. A factor above 1 speeds up the audio. Use the speed-only option to create an intermediate track that you can load in Dubbing before analyzing breaks again.</li>
+  <li>Confirm the output. If the codec requires re-encoding to apply the correction, review the option shown. When the job finishes, open the output folder and listen near the beginning and end of the generated track.</li>
+</ol>
+
+<h2><a name="synchronizer.video"></a>Synchronize Video</h2>
+<p>Load a reference with video, analyze the pair, and click <b>Synchronize Video</b>. This creates an MKV. If the Dubbing card contains external subtitles, muxing prepares them with the applicable offset and timing corrections. With a valid, enabled MKVToolNix setup, the app attempts to use mkvmerge. FFmpeg handles the other cases.</p>
+<p>In a Temporal or Segmented review, use the review’s <b>Synchronize</b> menu to export checkpoint corrections. See <a href="help:output">analysis output</a> for the available modes. The <a href="help:settings.preferences">output folder</a> determines the destination. The app may prompt if a result with the same name already exists.</p>
+
+<h2><a name="synchronizer.troubleshooting"></a>Resolve inconclusive analysis or output errors</h2>
+<ul>
+  <li><b>Inconclusive analysis.</b> Check the language, audio track, and cut of both files. Try the auxiliary track when comparable audio is available. Use a Temporal or Segmented review to examine timing changes across the material.</li>
+  <li><b>Synchronize Video is unavailable.</b> Check that the reference contains video and that the current pair has a completed analysis result.</li>
+  <li><b>Output failed.</b> Check that the destination exists, has enough space, and is writable. Close the output file if another program has it open. Use the <a href="help:diagnostics.log">Event Log</a> to identify the stage of the failure.</li>
+</ul>

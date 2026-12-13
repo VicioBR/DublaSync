@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import os
 import time
-from statistics import median
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QCheckBox, QMessageBox
 
 from ui.dialogs.temporal_analysis_dialogs import TemporalPointSelectionDialog
-from ui.widgets.window_layout import place_analysis_side_by_side
 from utils.core_logic import (
     format_elapsed_time, format_time,
     get_ffmpeg_audio_encoders,
 )
 from utils.translations import get_idioma, tr
+from utils.export_errors import export_disk_full, is_export_disk_full_notice
 from utils.number_format import format_milliseconds
 from utils.audio_encoding import encoder_options, output_params
+from utils.audio_move import audio_move_filter, limit_initial_move, moved_audio, piece_duration, temporal_move_fills
 from utils.temporal_threshold import (
     DEFAULT_NEGATIVE_VARIATION_MS, DEFAULT_VARIATION_MS,
     format_variation_limits, level_tolerance_seconds,
@@ -28,6 +28,8 @@ from workers.tasks import FFmpegWorker, TemporalSyncWorker
 from utils.translation_helpers import tr_or_fallback as _tr_temporal
 from utils.media_preview_texts import preview_text
 from utils.temporal_audio_preview import temporal_audio_ranges
+from utils.temporal_alignment import temporal_cut_is_valid
+from utils.manual_analysis import temporal_manual_result, usable_durations
 
 
 class TemporalSyncMixin:
@@ -77,6 +79,8 @@ class TemporalSyncMixin:
         self._start_temporal_worker()
 
     def _start_temporal_worker(self):
+        auxiliary = getattr(self, "_auxiliary_reference", None)
+        subtitles = self._subtitle_sources()
         self.temporal_worker = TemporalSyncWorker(
             self.guide_path,
             self.dubbed_path,
@@ -86,18 +90,30 @@ class TemporalSyncMixin:
             self.audio_info.get('index', 0),
             min_variation=self._limite_variacao_temporal_em_uso(),
             min_negative_variation=self._limite_variacao_negativa_temporal_em_uso(),
+            reference_has_video=self.guide_has_video,
+            subtitles=subtitles,
+            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
         )
+        if auxiliary is not None:
+            self.temporal_worker.auxiliary_diagnostic.connect(
+                self._callback_da_operacao_atual(self._auxiliary_report))
+        self.temporal_worker.subtitle_diagnostic.connect(
+            self._callback_da_operacao_atual(self.view.log_technical_message))
+        self.temporal_worker.subtitle_status.connect(self._callback_da_operacao_atual(self._temporal_progress))
         self.temporal_worker.progress.connect(self._callback_da_operacao_atual(self._temporal_progress))
         self.temporal_worker.finished.connect(self._callback_da_operacao_atual(self._temporal_finished))
         self.temporal_worker.error.connect(self._callback_da_operacao_atual(self._temporal_error))
         self.temporal_worker.start()
 
-    def _temporal_progress(self, text: str, percent: float):
+    def _temporal_progress(self, text: str, percent: float | None = None):
         if self.temporal_dialog:
             self.temporal_dialog.set_status(text)
         self.view.progress_lbl.setText(text)
-        self.view.progress_bar.setValue(int(percent))
-        self._console_progress(text, percent)
+        if percent is None:
+            self._console_line("progress", text)
+        else:
+            self.view.progress_bar.setValue(int(percent))
+            self._console_progress(text, percent)
 
     def _temporal_error(self, err: str):
         self._retire_worker("temporal_worker")
@@ -144,6 +160,9 @@ class TemporalSyncMixin:
             )
         )
         trans = result.get("transitions", [])
+        if result.get("first_offset_uncertain", False):
+            linhas.append(preview_text("initial_delay_uncertain", value=format_milliseconds(
+                result.get("first_offset", 0.) * 1000, always_sign=True)))
         for i, t in enumerate(trans, start=1):
             linhas.append(
                 _tr_temporal(
@@ -169,6 +188,11 @@ class TemporalSyncMixin:
                     "possíveis pontos de corte em tela preta.".format(n=i)
                 )
         for rejected in result.get("rejected_transitions", []):
+            if rejected.get("reason") == "splice_review":
+                linhas.append("[AVISO] A quebra em ~{tempo} foi localizada pelo áudio. "
+                              "Confira a emenda antes de aplicar.".format(
+                                  tempo=format_time(rejected.get("time", 0.0))[:12]))
+                continue
             linhas.append(
                 "[AVISO] Quebra em ~{tempo} estimada: o refinamento local não "
                 "foi confirmado. O ponto foi mantido desmarcado para conferência "
@@ -239,22 +263,57 @@ class TemporalSyncMixin:
                 conf=result.get("confidence", "-")
             )
         )
+        if "alignment_distributed_support" in result:
+            linhas.append(tr("temporal_acoustic_validation").format(
+                anchors=result["alignment_supported_anchors"],
+                status=tr("temporal_acoustic_confirmed" if result["alignment_distributed_support"]
+                          else "analysis_inconclusive_title")))
+        performance = result.get("temporal_performance")
+        if performance:
+            linhas.append(tr("temporal_perf_summary").format(
+                mode=tr("temporal_perf_cache" if performance["reuse"] else "temporal_perf_original"),
+                total=performance["elapsed_seconds"], comparisons=performance["comparisons"],
+                comparison=performance["comparison_seconds"], extractions=performance["extractions"],
+                requests=performance["requests"], extraction=performance["extraction_seconds"],
+                hits=performance["hits"], cache=performance["cache_seconds"],
+                memory=performance["peak_cache_bytes"] / (1024 * 1024),
+            ))
         return "\n".join(linhas)
 
     def _temporal_finished(self, result: dict):
         self._retire_worker("temporal_worker")
-        self._temporal_result = result
+        inconclusive = result.get("alignment_inconclusive", False)
+        incomplete = not result.get("ok", False)
+        blocked = inconclusive or incomplete
+        # O diagnóstico fica nos logs, não como plano disponível para revisão.
+        self._temporal_result = None if blocked else result
         elapsed = time.time() - getattr(self, '_process_start_time', time.time())
         self._last_completed_time = format_elapsed_time(elapsed)
-        self._last_completed_type = "temporal"
-        status_msg = tr("status_concluido_tempo").format(tempo=self._last_completed_time)
+        self._last_completed_type = ("temporal_incomplete" if incomplete else
+                                     "temporal_inconclusive" if inconclusive else "temporal")
+        status_msg = (tr("temporal_incomplete_title") if incomplete else
+                      tr("analysis_inconclusive_title") if inconclusive else
+                      tr("status_concluido_tempo").format(tempo=self._last_completed_time))
         self.view.btn_cancel.hide()
         self.reset_ui(status_text=status_msg)
         self.view.progress_bar.setValue(100)
         self.view.progress_bar.hide()
-        self._console_line("ok", status_msg)
-        self._console_end()
+        if incomplete:
+            warning = tr({"curto": "temporal_duration_short",
+                          "duracao_indisponivel": "temporal_duration_unknown"}.get(
+                              result.get("reason"), "temporal_incomplete_message"))
+        else:
+            warning = tr("analysis_inconclusive_message") if inconclusive else None
+        self._console_line("warn" if blocked else "ok", warning or status_msg)
+        if inconclusive and not incomplete:
+            # Mantém o histórico e o aviso visíveis mesmo após fechar a pergunta.
+            self.view.result_label.hide()
+            self.view.console_text.show()
+        else:
+            self._console_end()
         temporal_log = self._montar_log_temporal(result)
+        if warning:
+            temporal_log += f"\n[{status_msg}] {warning}"
         # Registra o diagnóstico completo na interface antes de persistir a
         # sessão. Assim, o mesmo bloco é preservado no Log de Eventos e no
         # SyncLog.log, em vez de somente o resumo abaixo.
@@ -271,12 +330,22 @@ class TemporalSyncMixin:
                 trans=len(result.get("transitions", []))
             )
         )
-        # O resultado abre a mesma janela mesmo sem checkpoints ou quando a
-        # correção é bloqueada. A disponibilidade de edição é definida nela.
+        # Nunca transforma medições inconclusivas em correções automáticas.
+        if warning:
+            if (inconclusive and not incomplete
+                    and usable_durations(self.guide_dur, self.dubbed_dur)):
+                if self._confirm_manual_analysis():
+                    self._temporal_result = temporal_manual_result()
+                    self._open_temporal_point_selection()
+            else:
+                self._mostrar_mensagem("aviso", status_msg, warning)
+            return
+        # Resultados completos e com alinhamento confiável conservam o fluxo
+        # anterior, inclusive sem checkpoints ou com correção bloqueada.
         self._open_temporal_point_selection()
 
     def _temporal_can_apply(self, result: dict) -> bool:
-        if not result or not result.get('ok', False):
+        if not result or result.get("alignment_inconclusive") or not result.get('ok', False):
             return False
         if result.get('confidence') not in (
             tr("conf_alta"),
@@ -305,18 +374,10 @@ class TemporalSyncMixin:
     def _open_temporal_point_selection(self):
         existing = getattr(self, "_temporal_point_dialog", None)
         if existing is not None and existing.isVisible():
-            place_analysis_side_by_side(existing)
-            if hasattr(existing, "finish_opening_layout"):
-                existing.finish_opening_layout()
             existing.raise_()
             existing.activateWindow()
             return
         r = self._temporal_result
-        trans = r.get('transitions', []) if r else []
-        cuts = r.get('cuts', []) if r else []
-        allow_manual_jump = bool(
-            r and r.get('ok', False) and trans and len(trans) == len(cuts)
-        )
         if not r:
             self._mostrar_mensagem(
                 "aviso",
@@ -327,6 +388,13 @@ class TemporalSyncMixin:
                 )
             )
             return
+        self._show_temporal_point_selection(self._build_temporal_point_selection())
+
+    def _build_temporal_point_selection(self):
+        r = self._temporal_result
+        trans = r.get("transitions", [])
+        cuts = r.get("cuts", [])
+        allow_manual_jump = bool(r.get("ok", False) and len(trans) == len(cuts))
         can_review = self._temporal_can_apply(r) or (allow_manual_jump and len(trans) == 1)
         is_dark = getattr(self.view.result_label, 'is_dark', True)
         transitions = []
@@ -336,10 +404,11 @@ class TemporalSyncMixin:
             transitions.append(item)
         dialog_class = TemporalPointSelectionDialog
         preview_options = {
+            "reference_path": getattr(self, "guide_path", None),
             "refine_callback": (self._refine_temporal_point
                                 if getattr(self, "guide_has_video", False) else None),
         }
-        if getattr(self, "guide_has_video", False) and self.guide_path and os.path.isfile(self.guide_path):
+        if getattr(self, "guide_path", None) and os.path.isfile(self.guide_path):
             try:
                 from ui.dialogs.temporal_analysis_window import UnifiedTemporalPointDialog
                 from ui.dialogs.temporal_audio_preview import TemporalVideoRefinementDialog
@@ -351,6 +420,7 @@ class TemporalSyncMixin:
                     "dubbed_path": self.dubbed_path,
                     "dubbed_audio_index": self.audio_info.get("index", 0),
                     "preview_class": TemporalVideoRefinementDialog,
+                    "reference_has_video": getattr(self, "guide_has_video", False),
                 }
             except ImportError as error:
                 self.view.log_message(str(error))
@@ -371,17 +441,31 @@ class TemporalSyncMixin:
             **preview_options,
         )
         if hasattr(dlg, "preview") and hasattr(dlg.preview, "set_audio_preview_plan"):
+            dlg._auxiliary_reference = getattr(self, "_auxiliary_reference", None)
+            dlg._subtitle_sources = self._subtitle_sources()
+            dlg._break_initial_offset = lambda: self._review_initial_offset(r, dlg.get_selected())
+            dlg._break_waveform_plan_provider = lambda **draft: self._temporal_audio_preview_plan(dlg, **draft)
             dlg.preview.set_audio_preview_plan(lambda: self._temporal_audio_preview_plan(dlg), dlg,
-                                               initial_offset=r.get("first_offset", 0.))
+                                               initial_offset=r.get("first_offset", 0.),
+                                               initial_offset_uncertain=r.get("first_offset_uncertain", False))
         dlg.attach_analysis(r)
-        dlg.set_review_enabled(can_review)
+        dlg.set_review_enabled(can_review or (allow_manual_jump and hasattr(dlg, "preview")))
+        if allow_manual_jump and not trans and hasattr(dlg, "preview") and not r.get("manual_review"):
+            dlg._register_automatic_initial_offset(r.get("first_offset", 0.))
         dlg.configure_sync_menu(getattr(self, "guide_has_video", False), self._cancel_temporal_jobs)
         if not can_review and (trans or not r.get('ok', False)):
             dlg.set_status(_tr_temporal(
                 "temporal2_sem_correcao",
                 "Nenhuma correção automática disponível (confiança/limites)."
             ))
+        dlg.mark_review_saved()
         dlg.setWindowModality(Qt.WindowModality.NonModal)
+        return dlg
+
+    def _show_temporal_point_selection(self, dlg):
+        projects = getattr(self, "analysis_projects", None)
+        if projects is not None:
+            projects.bind_temporal(dlg)
         self._temporal_point_dialog = dlg
         self.temporal_dialog = dlg
 
@@ -399,7 +483,13 @@ class TemporalSyncMixin:
 
         def apply_selection():
             selected = dlg.get_selected()
-            if not selected:
+            moves = dlg._active_audio_moves() if hasattr(dlg, "_active_audio_moves") else ()
+            if not moves and all(self._neutral_manual_checkpoint(item) for item in selected):
+                selected = []
+            initial_sync_offset = (dlg._whole_audio_sync_offset()
+                                   if not selected and hasattr(dlg, "preview") else None)
+            initial_move_ms = getattr(dlg, "_initial_move_ms", 0) if not selected else 0
+            if not selected and not initial_move_ms and initial_sync_offset is None:
                 self._mostrar_mensagem(
                     "aviso",
                     tr("popup_aviso"),
@@ -410,11 +500,17 @@ class TemporalSyncMixin:
             if not dlg.sync_audio_only:
                 base = os.path.splitext(os.path.basename(self.guide_path))[0]
                 desired = self._output_path_for(self.guide_path, f"{base}_sync.mkv")
-                output = self._check_and_get_output_path(desired) if desired else None
+                output = self._check_and_get_output_path(desired, analysis_window=dlg) if desired else None
                 if not output:
                     return
                 self._temporal_video_output = output
-            self._apply_temporal_correction(selected)
+            if initial_sync_offset is not None:
+                self._apply_temporal_correction(selected, initial_move_ms=initial_move_ms,
+                                                initial_sync_offset=initial_sync_offset)
+            elif initial_move_ms or moves:
+                self._apply_temporal_correction(selected, initial_move_ms=initial_move_ms, audio_moves=moves)
+            else:
+                self._apply_temporal_correction(selected)
 
         dlg.correctionsConfirmed.connect(apply_selection)
         dlg.rejected.connect(self._cancel_temporal_jobs)
@@ -435,15 +531,14 @@ class TemporalSyncMixin:
         if not any(item["index"] == row for item in selected):
             selected.append(dialog.get_point_selection(row))
         selected.sort(key=lambda item: item["index"])
-        rebuilt, _ = self._manual_single_jump_initial_offset(result, selected)
-        cumulative = rebuilt if rebuilt is not None else float(result.get("first_offset", 0.0))
+        cumulative = self._review_initial_offset(result, selected)
         points = []
         for item in selected:
-            transition = transitions[item["index"]]
+            transition = self._review_transition(item, transitions)
             jump = item.get("jump")
             if jump is None:
                 jump = float(transition.get("jump", 0.0))
-            if abs(jump) < 0.01 and item.get("jump") is None:
+            if abs(jump) < 0.001 - 1e-9 and (item.get("jump") is None or item["index"] != row):
                 continue
             after = cumulative + jump
             base = cumulative if jump > 0 else after
@@ -456,6 +551,7 @@ class TemporalSyncMixin:
                 displayed = round(float(item["audio_cut"]), 3)
             points.append({"index": item["index"], "base": base, "jump": jump,
                            "after": after,
+                           "manual_break": transition.get("manual_break", False),
                            "cut": float(audio_cut), "displayed": float(displayed), "item": item})
             cumulative = after
         current = next((point for point in points if point["index"] == row), None)
@@ -471,12 +567,17 @@ class TemporalSyncMixin:
         selected = dialog.get_selected()
         if not selected:
             return None
-        _, _, error = self._compute_selected_temporal_cuts(selected)
+        has_move = hasattr(dialog, "_active_audio_moves") and bool(dialog._active_audio_moves())
+        neutral_manual = any(self._neutral_manual_checkpoint(item) for item in selected)
+        _, _, error = self._compute_selected_temporal_cuts(
+            selected, allow_empty=has_move or neutral_manual or "initial_sync_offset" in selected[0])
         if error:
             return error
         for item in selected:
+            if item.get("jump") is not None and abs(item["jump"]) < 0.001 - 1e-9:
+                continue
             context = self._temporal_video_point_context(dialog, item["index"])
-            if abs(context["jump"]) < 0.01:
+            if abs(context["jump"]) < 0.001 - 1e-9:
                 continue
             error = self._temporal_video_cut_error(context, context["cut"])
             if error:
@@ -485,10 +586,22 @@ class TemporalSyncMixin:
 
     def _temporal_video_cut_error(self, context, cut):
         """Impede que uma escolha visual inválida seja substituída pelo fallback."""
-        if cut <= 0.5 + max(0.0, -context["jump"]) or cut >= self.dubbed_dur - 0.5:
-            return preview_text("outside_audio")
         previous = context["previous"]
         following = context["next"]
+        jump = context["jump"]
+        if self._temporal_initial_break(context, cut):
+            time = cut + context["base"]
+            if (time < -1e-9
+                    or previous and not self._temporal_initial_break(previous)):
+                return preview_text("outside_audio")
+            if (previous and time <= previous["cut"] + previous["base"] + max(0., previous["jump"])
+                    or following and time + max(0., jump) >= following["cut"] + following["base"]):
+                return preview_text("invalid_order")
+            return None
+        if cut <= 0.5 + max(0.0, -jump) or cut >= self.dubbed_dur - 0.5:
+            return preview_text("outside_audio")
+        if previous and self._temporal_initial_break(previous):
+            previous = None
         displayed = round(cut, 3)
         if previous and (displayed <= previous["displayed"] + 1.0
                          or cut <= previous["cut"] + 0.5 + max(0.0, -context["jump"])):
@@ -497,6 +610,11 @@ class TemporalSyncMixin:
                           or cut >= following["cut"] - 0.5 - max(0.0, -following["jump"])):
             return preview_text("invalid_order")
         return None
+
+    @staticmethod
+    def _temporal_initial_break(point, cut=None):
+        cut = point["cut"] if cut is None else cut
+        return point.get("manual_break", False) and cut <= 1e-9
 
     def _refine_temporal_point(self, row, dialog):
         """Refinamento exclusivo da seleção dos checkpoints temporais."""
@@ -551,73 +669,57 @@ class TemporalSyncMixin:
 
 
     @staticmethod
-    def _manual_single_jump_initial_offset(result: dict, selected_items: list):
-        """Reconstrói a base de um ponto único cujo salto foi digitado."""
-        transitions = result.get("transitions", []) if result else []
-        if (
-            len(transitions) != 1
-            or len(selected_items or []) != 1
-            or selected_items[0].get("index") != 0
-            or selected_items[0].get("jump") is None
-        ):
-            return None, 0
-        try:
-            transition_time = float(transitions[0].get("time", 0.0))
-            manual_jump = float(selected_items[0]["jump"])
-        except (TypeError, ValueError):
-            return None, 0
+    def _review_transition(item, transitions):
+        if "transition" in item:
+            return item["transition"]
+        return transitions[item["index"]]
 
-        offsets_after = []
-        for anchor in result.get("anchors", []):
-            try:
-                confirmed = bool(anchor.get("good")) and bool(anchor.get("inlier", True))
-                if confirmed and float(anchor.get("t", 0.0)) > transition_time:
-                    offsets_after.append(float(anchor["offset"]))
-            except (AttributeError, KeyError, TypeError, ValueError):
-                continue
-        if len(offsets_after) < 2:
-            # Nunca herda o primeiro desvio automático quando a pessoa
-            # explicitamente substituiu o salto detectado.
-            return 0.0, 0
-        # A mediana posterior é o nível após o salto. A base inicial é esse
-        # nível menos o salto manual; assim, o valor falso da primeira âncora
-        # não é levado para o áudio de saída.
-        return float(median(offsets_after) - manual_jump), len(offsets_after)
+    @staticmethod
+    def _neutral_manual_checkpoint(item):
+        return item.get("jump") == 0. and item.get("transition", {}).get("manual_break", False)
 
+    def _review_initial_offset(self, result, selected):
+        if selected and "initial_sync_offset" in selected[0]:
+            return selected[0]["initial_sync_offset"]
+        if selected and selected[0].get("manual_break_initial_offset") is not None:
+            return selected[0]["manual_break_initial_offset"]
+        # Editar o salto do checkpoint altera o trecho seguinte. Recalcular
+        # o atraso inicial a partir das âncoras posteriores compensava essa
+        # edição e fazia o trecho anterior andar no sentido oposto.
+        return float(result.get("first_offset", 0.0))
 
-    def _compute_selected_temporal_cuts(self, selected_items: list):
+    def _compute_selected_temporal_cuts(self, selected_items: list, *, reference_times=None, allow_empty=False):
         r = self._temporal_result
         if not r:
             return None, None, _tr_temporal("temporal_sel_erro", "Não foi possível aplicar os pontos selecionados.")
         transitions = r.get('transitions', [])
         selected_items = sorted(selected_items, key=lambda x: x.get("index", 0))
-        selected_items = [x for x in selected_items if 0 <= x.get("index", -1) < len(transitions)]
+        selected_items = [x for x in selected_items
+                          if "transition" in x or 0 <= x.get("index", -1) < len(transitions)]
         if not selected_items:
             return None, None, _tr_temporal("temporal_sel_nenhum", "Nenhum ponto selecionado.")
-        manual_first_offset, _ = self._manual_single_jump_initial_offset(r, selected_items)
-        first_offset = (
-            manual_first_offset
-            if manual_first_offset is not None
-            else float(r.get('first_offset', 0.0))
-        )
+        first_offset = self._review_initial_offset(r, selected_items)
         adjusted_trans = []
         cuts = []
         cum = first_offset
         s_prev = 0.0
         for item in selected_items:
-            trn = transitions[item["index"]]
+            trn = self._review_transition(item, transitions)
             manual_jump = item.get("jump")
             jump = (
                 float(manual_jump)
                 if manual_jump is not None else float(trn.get('jump', 0.0))
             )
-            if abs(jump) < 0.01:
+            if abs(jump) < 0.001 - 1e-9:
                 continue
             off_after = cum + jump
             base = cum if jump > 0 else off_after
             original_time = float(trn.get('time', 0.0))
             original_cut = original_time - base
-            edited_audio_cut = item.get("audio_cut")
+            edited_audio_cut = (reference_times[item["index"]] - base
+                                if reference_times is not None else item.get("audio_cut"))
+            if reference_times is not None and trn.get("manual_break") and abs(edited_audio_cut) < 1e-9:
+                edited_audio_cut = 0.
             if edited_audio_cut is not None:
                 # A edição manual sempre usa a régua do áudio dublado. Não
                 # subtrai ``base``: ela já é uma posição direta no arquivo de
@@ -631,52 +733,104 @@ class TemporalSyncMixin:
             # Para adiantar (salto negativo), o trecho entre
             # ``candidate_cut + jump`` e ``candidate_cut`` será removido.
             # Portanto, ambos os lados precisam ficar depois do corte anterior.
-            min_cut = s_prev + 0.5 + max(0.0, -jump)
-            if candidate_cut <= min_cut or candidate_cut >= self.dubbed_dur - 0.5:
+            adjusted_time = candidate_cut + base
+            initial = s_prev == 0.0 and self._temporal_initial_break(trn, candidate_cut)
+            if (adjusted_time < -1e-9 if initial else
+                    not temporal_cut_is_valid(candidate_cut, jump, s_prev, self.dubbed_dur)):
                 return None, None, _tr_temporal(
                     "temporal_sel_erro_cortes",
                     "Não foi possível gerar cortes válidos para os pontos selecionados."
                 )
-            adjusted_time = candidate_cut + base
             adjusted_trans.append({
                 "row": item["index"],
                 "time": float(adjusted_time),
                 "jump": jump,
                 "cut": float(candidate_cut),
-                "fill_mode": "loop" if jump > 0 and item.get("loop") else "silence",
+                "fill_mode": "loop" if not initial and jump > 0 and item.get("loop") else "silence",
+                **({"initial_silence": True} if initial else {}),
                 "manual": (
                     edited_audio_cut is not None
                     or manual_jump is not None
-                    or bool(trn.get("estimated"))
+                    or bool(trn.get("estimated") or trn.get("manual_break"))
                 ),
                 "detected": original_time,
             })
             cuts.append(float(candidate_cut))
             cum = off_after
-            s_prev = candidate_cut
-        if not adjusted_trans:
+            if not initial:
+                s_prev = candidate_cut
+        if not adjusted_trans and not allow_empty:
             return None, None, _tr_temporal("temporal_sel_nenhum_valido", "Nenhum ponto válido foi selecionado.")
         return adjusted_trans, cuts, None
 
     # ====================== CORREÇÃO TEMPORAL ======================
-    def _temporal_audio_preview_plan(self, dialog):
-        selected = dialog.get_selected()
-        transitions, _, error = self._compute_selected_temporal_cuts(selected)
-        if error:
-            raise ValueError(error)
+    def _temporal_audio_preview_plan(self, dialog, *, selected=None, reference_times=None):
+        if selected is None:
+            selected = dialog.get_selected()
         result = self._temporal_result
-        initial, _ = self._manual_single_jump_initial_offset(result, selected)
-        first_offset = initial if initial is not None else float(result.get("first_offset", 0.0))
+        neutral = [item for item in selected if self._neutral_manual_checkpoint(item)]
+        if selected:
+            move_button = getattr(dialog, "btn_move_audio", None)
+            allow_empty = move_button is not None and (move_button.isChecked() or bool(dialog._active_audio_moves())
+                or getattr(dialog, "_editing_audio_move_value", False))
+            transitions, _, error = self._compute_selected_temporal_cuts(
+                selected, reference_times=reference_times,
+                allow_empty=allow_empty or bool(neutral) or "initial_sync_offset" in selected[0])
+            if error:
+                raise ValueError(error)
+        else:
+            transitions = []
+        first_offset = self._review_initial_offset(result, selected)
+        if not selected:
+            whole_offset = dialog._whole_audio_sync_offset()
+            if whole_offset is not None:
+                first_offset = whole_offset
+        initial_splices = [point for point in transitions if point.get("initial_silence")]
+        first_offset += sum(point["jump"] for point in initial_splices)
         row = dialog._active_row
-        center = dialog._video_refined_times.get(row, dialog._original_video_times[row])
+        center = (dialog._video_refined_times.get(row, dialog._original_video_times[row])
+                  if row >= 0 else dialog.preview._selected_time)
         try:
             sample_rate = int(self.audio_info.get("sample_rate", 48000))
         except (TypeError, ValueError):
             sample_rate = 48000
-        return {"path": self.dubbed_path, "audio_index": self.audio_info.get("index", 0),
+        plan = {"path": self.dubbed_path, "audio_index": self.audio_info.get("index", 0),
                 "sample_rate": sample_rate if sample_rate > 0 else 48000,
                 "duration": self.dubbed_dur, "first_offset": first_offset,
-                "transitions": transitions, "center": center}
+                "transitions": transitions[len(initial_splices):], "initial_splices": initial_splices,
+                "center": center}
+        if len(selected) == len(neutral) and dialog.automatic_initial_offset:
+            plan["constant_offset_review"] = True
+        if neutral:
+            markers = {}
+            for item in neutral:
+                point = item["index"]
+                time = (reference_times[point] if reference_times is not None else item["reference_time"])
+                if time is not None:
+                    before = first_offset + sum(transition["jump"] for transition in plan["transitions"]
+                                                if transition["row"] < point)
+                    markers[point] = {"time": time, "cut": time - before, "jump": 0.}
+            plan["neutral_checkpoints"] = markers
+        apply_move = getattr(dialog, "_plan_with_audio_moves", None)
+        if apply_move is not None and reference_times is not None:
+            return apply_move(plan, times=reference_times.values())
+        return apply_move(plan) if apply_move is not None else plan
+
+    def _build_temporal_moved_output(self, audio_idx, first_offset, transitions, moves, enc, out_path, props):
+        source_props = {**self.audio_info, **(props or {})}
+        sample_rate = int(source_props.get("sample_rate") or 48000)
+        plan = {"duration": self.dubbed_dur, "first_offset": first_offset,
+                "transitions": transitions, "audio_moves": moves, "sample_rate": sample_rate}
+        pieces, _ = moved_audio(plan)
+        graph = audio_move_filter(
+            pieces, audio_idx, temporal_move_fills(plan), sample_rate,
+            loop_limit=TemporalHybridCorrectionWorker.LOOP_SOURCE_MAX_DURATION,
+            min_loop_duration=TemporalHybridCorrectionWorker.MIN_CHUNK_DURATION)
+        cmd = ["ffmpeg", "-y", "-v", "warning", "-progress", "pipe:1", "-nostats",
+               "-i", self.dubbed_path, "-filter_complex", graph, "-map", "[out]",
+               "-vn", "-sn", "-dn", "-c:a", enc]
+        cmd.extend(encoder_options(enc, source_props) + output_params(source_props))
+        return cmd + [out_path], piece_duration(pieces)
 
     def _build_temporal_full_reencode(self, audio_idx, first_offset, adjusted_trans,
                                        enc, sup_bit, out_path, props=None):
@@ -755,12 +909,18 @@ class TemporalSyncMixin:
             out_path,
             _tr_temporal("temporal_aplicando", "Aplicando correção temporal...")
         )
-        self.temporal_ff_worker.progress.connect(self._callback_da_operacao_atual(self._temporal_ff_progress))
-        self.temporal_ff_worker.finished.connect(self._callback_da_operacao_atual(self._temporal_ff_finished))
-        self.temporal_ff_worker.error.connect(self._callback_da_operacao_atual(self._temporal_ff_error))
-        self.temporal_ff_worker.start()
+        self._start_temporal_export_worker()
 
-    def _choose_temporal_output_mode(self):
+    def _start_temporal_export_worker(self):
+        worker = self.temporal_ff_worker
+        worker.export_audio_only = not bool(getattr(self, "_temporal_video_output", None))
+        worker.diagnostic.connect(self._callback_da_operacao_atual(self.view.log_technical_message))
+        worker.progress.connect(self._callback_da_operacao_atual(self._temporal_ff_progress))
+        worker.finished.connect(self._callback_da_operacao_atual(self._temporal_ff_finished))
+        worker.error.connect(self._callback_da_operacao_atual(self._temporal_ff_error))
+        worker.start()
+
+    def _choose_temporal_output_mode(self, *, analysis_window=None):
         """Permite escolher precisão integral ou preservação dos frames."""
         settings = QSettings("Vicio", "DublaSync")
         hidden = str(
@@ -770,7 +930,7 @@ class TemporalSyncMixin:
         if hidden:
             return saved if saved in {"copy", "reencode"} else "copy"
 
-        message = QMessageBox(self.view)
+        message = self._analysis_message_box(analysis_window)
         message.setIcon(QMessageBox.Icon.Question)
         message.setWindowTitle(_tr_temporal("temporal_output_mode_title", "Precisão da correção temporal"))
         message.setText(_tr_temporal("temporal_output_mode_prompt", "Como deseja salvar o áudio corrigido?"))
@@ -812,7 +972,7 @@ class TemporalSyncMixin:
 
     def _confirm_temporal_full_reencode(self, reason: str) -> bool:
         """Pede autorização antes de trocar a correção local pela integral."""
-        msg = QMessageBox(self.view)
+        msg = self._analysis_message_box(getattr(self, "temporal_dialog", None))
         msg.setIcon(QMessageBox.Icon.Warning)
         msg.setWindowTitle(_tr_temporal("temporal_recode_titulo", "Recodificação completa necessária"))
         msg.setText(_tr_temporal(
@@ -834,8 +994,12 @@ class TemporalSyncMixin:
         msg.exec()
         return msg.clickedButton() is btn_recode
 
-    def _apply_temporal_correction(self, selected_items=None):
+    def _apply_temporal_correction(self, selected_items=None, *, initial_move_ms=0, audio_moves=(),
+                                   initial_sync_offset=None):
         r = self._temporal_result
+        manual_initial = bool(r and initial_move_ms and selected_items == [])
+        whole_sync = r and selected_items == [] and initial_sync_offset is not None
+        native_sync = whole_sync or any("initial_sync_offset" in item for item in selected_items or ())
         manual_single_jump = bool(
             r
             and len(r.get('transitions', [])) == 1
@@ -845,7 +1009,19 @@ class TemporalSyncMixin:
             and selected_items[0].get('index') == 0
             and selected_items[0].get('jump') is not None
         )
-        if not self._temporal_can_apply(r) and not manual_single_jump:
+        has_manual_break = any(item.get("transition", {}).get("manual_break") for item in selected_items or ())
+        review = getattr(self, "_temporal_point_dialog", None)
+        constant_offset_review = whole_sync and getattr(review, "automatic_initial_offset", 0.)
+        smart_applied = bool(audio_moves and getattr(review, "_smart_move_rows", None)
+                             and review._selected_jump_rows().intersection(review._smart_move_rows))
+        smart_initial = getattr(review, "_smart_initial_result", None)
+        smart_applied |= bool(audio_moves and smart_initial and smart_initial["status"] == "corrected")
+        smart_results = getattr(review, "_smart_results", {})
+        smart_splice = any(item.get("jump") is not None
+                           and smart_results.get(item.get("index"), {}).get("status") in ("corrected", "confirmed")
+                           for item in selected_items or ())
+        if not (self._temporal_can_apply(r) or manual_single_jump or has_manual_break
+                or manual_initial or native_sync or smart_applied or smart_splice):
             self._mostrar_mensagem(
                 "aviso",
                 tr("popup_aviso"),
@@ -858,8 +1034,10 @@ class TemporalSyncMixin:
         if selected_items is None:
             self._open_temporal_point_selection()
             return
-        adjusted_trans, cuts, erro = self._compute_selected_temporal_cuts(selected_items)
-        if not adjusted_trans:
+        adjusted_trans, _, erro = (([], [], None) if manual_initial or whole_sync else
+                                   self._compute_selected_temporal_cuts(
+                                       selected_items, allow_empty=bool(audio_moves or native_sync)))
+        if erro or (not adjusted_trans and not (manual_initial or audio_moves or native_sync)):
             self._mostrar_mensagem(
                 "aviso",
                 tr("popup_aviso"),
@@ -870,24 +1048,28 @@ class TemporalSyncMixin:
         # depois, não deixa o fallback existente substituir esse corte.
         if any(item.get("_video_refined") for item in selected_items):
             active_items = [item for item in sorted(selected_items, key=lambda value: value["index"])
-                            if 0 <= item.get("index", -1) < len(r["transitions"])
+                            if ("transition" in item or 0 <= item.get("index", -1) < len(r["transitions"]))
                             and abs(float(item["jump"] if item.get("jump") is not None
-                                         else r["transitions"][item["index"]].get("jump", 0.0))) >= 0.01]
+                                         else self._review_transition(item, r["transitions"]).get("jump", 0.0))) >= 0.001 - 1e-9]
             for item, applied in zip(active_items, adjusted_trans):
                 if item.get("_video_refined") and abs(float(item["audio_cut"]) - applied["cut"]) > 1e-7:
                     self._mostrar_mensagem("aviso", tr("popup_aviso"), preview_text("invalid_order"))
                     return
-        manual_first_offset, manual_anchor_count = self._manual_single_jump_initial_offset(
-            r, selected_items
-        )
-        first_offset = (
-            manual_first_offset
-            if manual_first_offset is not None
-            else float(r.get('first_offset', 0.0))
-        )
+        first_offset = self._review_initial_offset(r, selected_items)
+        if whole_sync:
+            first_offset = initial_sync_offset
+        initial_splices = [point for point in adjusted_trans if point.get("initial_silence")]
+        first_offset += sum(point["jump"] for point in initial_splices)
+        if manual_initial:
+            first_offset += limit_initial_move(self.dubbed_dur, first_offset, initial_move_ms) / 1000
+        source_transitions = adjusted_trans[len(initial_splices):]
         output_mode = self._choose_temporal_output_mode()
         if output_mode is None:
             return
+        if (audio_moves or manual_initial) and output_mode != "reencode":
+            if not self._confirm_temporal_full_reencode(preview_text("move_audio_reencode")):
+                return
+            output_mode = "reencode"
         audio_idx = self.audio_info.get('index', 0)
         props = AudioSyncWorker._probe_props(self.dubbed_path, audio_idx)
         try:
@@ -899,27 +1081,24 @@ class TemporalSyncMixin:
         desired = self._output_path_for(
             self.dubbed_path, f"{base}_sync{ext}"
         )
-        out_path = self._check_and_get_output_path(desired) if desired else None
+        out_path = self._check_and_get_output_path(desired, analysis_window=self.temporal_dialog) if desired else None
         if not out_path:
             return
         baked = True
-        if first_offset < 0:
+        if first_offset < 0 and source_transitions and not audio_moves:
             first_transition_start = (
-                adjusted_trans[0]['cut'] + min(0.0, adjusted_trans[0]['jump'])
+                source_transitions[0]['cut'] + min(0.0, source_transitions[0]['jump'])
             )
             if abs(first_offset) >= first_transition_start - 1.0:
                 baked = False
         effective_first_offset = first_offset if baked else 0.0
         try:
-            fallback_cmd, fallback_dur = self._build_temporal_full_reencode(
-                audio_idx,
-                effective_first_offset,
-                adjusted_trans,
-                enc,
-                sup_bit,
-                out_path,
-                props,
-            )
+            if audio_moves or manual_initial or constant_offset_review:
+                fallback_cmd, fallback_dur = self._build_temporal_moved_output(
+                    audio_idx, effective_first_offset, source_transitions, audio_moves, enc, out_path, props)
+            else:
+                fallback_cmd, fallback_dur = self._build_temporal_full_reencode(
+                    audio_idx, effective_first_offset, source_transitions, enc, sup_bit, out_path, props)
         except ValueError as exc:
             self._mostrar_mensagem("aviso", tr("popup_aviso"), str(exc))
             return
@@ -933,10 +1112,12 @@ class TemporalSyncMixin:
             # WAV ainda é um contêiner; nesse caso o filtro integral une amostras.
             if strategy and (strategy["out_ext"] != ext or strategy["elem_ext"] == ".wav"):
                 strategy = None
+        short_initial_silence = (strategy and (initial_splices or constant_offset_review)
+                                 and 0.0 < effective_first_offset < TemporalHybridCorrectionWorker.MIN_CHUNK_DURATION)
         self._temporal_full_reencode = (fallback_cmd, fallback_dur, out_path)
         self._temporal_hybrid_active = False
         self._temporal_baked = baked
-        self._temporal_applied_transitions = [dict(item) for item in adjusted_trans]
+        self._temporal_applied_transitions = [dict(item) for item in source_transitions]
         self._temporal_initial_offset = first_offset
         if self.temporal_dialog:
             self.temporal_dialog.set_running(True)
@@ -946,22 +1127,6 @@ class TemporalSyncMixin:
                 "Correção temporal: {n} transição(ões) aplicada(s)."
             ).format(n=len(adjusted_trans))
         )
-        if manual_first_offset is not None:
-            if manual_anchor_count:
-                self.view.log_message(_tr_temporal(
-                    "temporal_manual_base_rebuilt",
-                    "Salto manual: desvio inicial reconstruído com {count} âncora(s) "
-                    "confirmada(s) após o ponto ({offset} ms).",
-                ).format(
-                    count=manual_anchor_count,
-                    offset=format_milliseconds(first_offset * 1000, always_sign=True),
-                ))
-            else:
-                self.view.log_message(_tr_temporal(
-                    "temporal_manual_base_ignored",
-                    "Salto manual: desvio inicial automático ignorado; nenhuma "
-                    "âncora posterior suficiente foi encontrada.",
-                ))
         for i, trn in enumerate(adjusted_trans, start=1):
             if trn.get("manual"):
                 self.view.log_message(
@@ -997,7 +1162,7 @@ class TemporalSyncMixin:
                 "Recodificação integral selecionada: junções aplicadas com precisão de amostras.",
             ))
             self._start_temporal_full_reencode()
-        elif strategy:
+        elif strategy and not short_initial_silence:
             self._temporal_hybrid_active = True
             self._registrar_conversao_audio(
                 "correção temporal parcial nas janelas das quebras"
@@ -1011,20 +1176,22 @@ class TemporalSyncMixin:
                 audio_idx,
                 self.dubbed_dur,
                 effective_first_offset,
-                adjusted_trans,
+                source_transitions,
                 out_path,
                 props,
                 strategy
             )
-            self.temporal_ff_worker.progress.connect(self._callback_da_operacao_atual(self._temporal_ff_progress))
-            self.temporal_ff_worker.finished.connect(self._callback_da_operacao_atual(self._temporal_ff_finished))
-            self.temporal_ff_worker.error.connect(self._callback_da_operacao_atual(self._temporal_ff_error))
-            self.temporal_ff_worker.start()
+            self._start_temporal_export_worker()
         else:
-            reason = _tr_temporal(
-                "temporal_recode_motivo_codec",
-                "O formato deste áudio não permite copiar e unir os trechos locais com segurança."
-            )
+            # O híbrido descarta silêncios iniciais abaixo de MIN_CHUNK_DURATION.
+            # Uma quebra manual curta não pode desaparecer na saída; use o
+            # fallback integral existente somente com autorização.
+            reason = (preview_text("initial_offset_short_reencode" if constant_offset_review
+                                   else "insert_break_short_initial_reencode")
+                      if short_initial_silence else _tr_temporal(
+                          "temporal_recode_motivo_codec",
+                          "O formato deste áudio não permite copiar e unir os trechos locais com segurança."
+                      ))
             if self._confirm_temporal_full_reencode(reason):
                 self.view.log_message(_tr_temporal(
                     "temporal_full_reencode_confirmed",
@@ -1089,14 +1256,27 @@ class TemporalSyncMixin:
                 "temporal_sucesso",
                 "Áudio corrigido salvo em:\n{caminho}"
             ).format(caminho=output_path),
-            output_path
+            output_path,
+            analysis_window=self.temporal_dialog,
         )
 
     def _temporal_ff_error(self, err: str):
         self._retire_worker("temporal_ff_worker")
+        cancelled = self._eh_cancelamento(err)
+        disk_full = is_export_disk_full_notice(err)
+        if not cancelled and not disk_full:
+            failure = export_disk_full(err)
+            if failure is not None:
+                self.view.log_technical_message(f"[TEMPORAL] Falha de armazenamento - {failure}")
+                err = failure.notice(audio_only=not bool(getattr(self, "_temporal_video_output", None)))
+                disk_full = True
+        if disk_full:
+            self._temporal_hybrid_active = False
+            self._temporal_full_reencode = None
+            self._temporal_video_output = None
         if (
             getattr(self, '_temporal_hybrid_active', False)
-            and not self._eh_cancelamento(err)
+            and not cancelled
             and getattr(self, '_temporal_full_reencode', None)
         ):
             self._temporal_hybrid_active = False
@@ -1119,8 +1299,8 @@ class TemporalSyncMixin:
             self.temporal_dialog.set_finished(self._temporal_can_apply(self._temporal_result))
             self.temporal_dialog.set_status(str(err))
         self.view.log_message(tr("log_erro").format(erro=err))
-        if not self._eh_cancelamento(err):
-            self._mostrar_mensagem("erro", tr("popup_erro"), err)
+        if not cancelled:
+            self._mostrar_mensagem("erro", tr("export_disk_full_title" if disk_full else "popup_erro"), err)
 
     def _cancel_temporal_jobs(self):
         self._temporal_video_output = None

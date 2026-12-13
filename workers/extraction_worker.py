@@ -8,6 +8,7 @@ from time import monotonic
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 from PySide6.QtCore import QThread, Signal
@@ -20,8 +21,8 @@ from utils.extraction import (
     is_aac_codec, output_filename, resolve_inspection_engines,
 )
 from utils.output_directory import sync_output_directory_for
-from utils.process_control import process_creationflags, run_streaming, terminate_process_async
-from utils.output_files import commit_output_file, remove_output_file, working_output_path
+from utils.process_control import process_cancellation, process_creationflags, run_streaming, terminate_process_async
+from utils.output_files import commit_output_file, remove_output_file, working_output_path, validate_output_file, source_collision
 
 
 class ExtractionWorker(QThread):
@@ -46,6 +47,7 @@ class ExtractionWorker(QThread):
             raise ValueError(tr("extract_output_count_error"))
         self.output_paths = [Path(path) for path in output_paths] if output_paths else None
         self._cancelled = False
+        self.published_paths: list[str] = []
         self.process = None
         self._mkvextract_path: str | None = None
         self._mkvextract_checked = False
@@ -319,7 +321,8 @@ class ExtractionWorker(QThread):
         return [merge, extract], intermediate
 
     def run(self) -> None:
-        completed: list[str] = []
+        self.published_paths = []
+        completed = self.published_paths
         temporary_paths: set[Path] = set()
         try:
             total = max(1, len(self.items))
@@ -369,7 +372,7 @@ class ExtractionWorker(QThread):
                     first_item.source_path, duration_seconds is None
                 )
                 for command_index, command in enumerate(commands):
-                    self.log.emit("[EXTRAIR] " + " ".join(str(part) for part in command))
+                    self.log.emit(tr("extract_log_prefix") + " " + " ".join(str(part) for part in command))
 
                     def on_line(line):
                         if line.strip():
@@ -408,10 +411,20 @@ class ExtractionWorker(QThread):
                         temporary_paths.discard(auxiliary)
                     except OSError:
                         pass
+                # Do not publish any member of a job if another member is missing.
+                sources = [item.source_path for item in self.items]
                 for _index, _item, output, temporary in records:
-                    commit_output_file(temporary, output, tr("extract_output_invalid"))
+                    validate_output_file(temporary, tr("extract_output_invalid"))
+                    if source_collision(output, sources):
+                        raise RuntimeError(tr("extract_output_invalid"))
+                for _index, _item, output, temporary in records:
+                    if self._cancelled:
+                        raise InterruptedError(tr("extract_cancelled_by_user"))
+                    commit_output_file(temporary, output, tr("extract_output_invalid"),
+                                       protected_sources=sources)
                     temporary_paths.discard(temporary)
                     completed.append(str(output))
+                    self.log.emit(tr("extract_published_path").format(path=output))
                 completed_count += len(records)
                 completed_per_source[first_item.source_path] += len(records)
                 self.source_progress.emit(
@@ -441,23 +454,29 @@ class ExtractionInspectionWorker(QThread):
     """Inspeciona um lote em paralelo e entrega os resultados de uma vez."""
 
     inspected_batch = Signal(object)
-    finished_all = Signal()
 
     def __init__(self, paths: list[str]):
         super().__init__()
         self.paths = list(paths)
+        self._cancelled = Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
 
     def run(self) -> None:
         engines: InspectionEngines = resolve_inspection_engines(self.paths)
 
         def inspect_path(path: str) -> tuple[str, list[ExtractionItem], str]:
+            if self._cancelled.is_set():
+                return path, [], ""
             try:
-                return path, inspect_media(path, engines), ""
+                with process_cancellation(self._cancelled.is_set):
+                    return path, inspect_media(path, engines), ""
             except Exception as exc:
                 return path, [], str(exc)
 
         workers = min(3, max(1, len(self.paths)))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="extract-inspect") as executor:
             results = list(executor.map(inspect_path, self.paths))
-        self.inspected_batch.emit(results)
-        self.finished_all.emit()
+        if not self._cancelled.is_set():
+            self.inspected_batch.emit(results)

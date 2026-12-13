@@ -1,19 +1,23 @@
 """Construção de comandos comuns, sem escolher a política de cada motor."""
 
+import math
 import os
 import tempfile
 
-from utils.subtitles import SubtitleManager
+from utils.subtitles import SubtitleManager, tempo_to_float
+from utils.translations import tr
 
 
 def build_ffmpeg_mux_command(reference, audio, output, offset, audio_index=0,
                              subtitles=()):
+    """Aplica o offset à dublagem e mantém a referência na sua linha do tempo."""
+    offset = round(offset, 3)
     command = ["ffmpeg", "-y", "-fflags", "+genpts", "-v", "warning",
                "-progress", "pipe:1", "-nostats"]
     if offset >= 0:
         command += ["-i", str(reference), "-itsoffset", f"{offset:.3f}", "-i", str(audio)]
     else:
-        command += ["-itsoffset", f"{abs(offset):.3f}", "-i", str(reference), "-i", str(audio)]
+        command += ["-i", str(reference), "-ss", f"{abs(offset):.3f}", "-i", str(audio)]
     for subtitle in subtitles:
         subtitle_offset = SubtitleManager.ffmpeg_input_offset_seconds(subtitle)
         command += ["-itsoffset", f"{subtitle_offset:.6f}", "-i", subtitle.path]
@@ -32,13 +36,29 @@ def build_ffmpeg_mux_command(reference, audio, output, offset, audio_index=0,
             command += [f"-disposition:s:{index}", "forced+default"]
         elif subtitle.category == "sdh":
             command += [f"-disposition:s:{index}", "hearing_impaired"]
+    if offset < 0:
+        command += ["-copypriorss", "0", "-avoid_negative_ts", "disabled"]
     return command + [str(output)]
 
 
 def build_speed_filter(selected_filter, tempo):
-    if selected_filter == "atempo":
+    if selected_filter != "atempo":
+        return f"rubberband=tempo={tempo}:channels=together"
+    factor = tempo_to_float(tempo)
+    if not math.isfinite(factor):
+        raise ValueError(tr("subtitle_factor_invalid"))
+    if 0.5 <= factor <= 100.0:
         return f"atempo={tempo}"
-    return f"rubberband=tempo={tempo}:channels=together"
+    # Cada etapa respeita a faixa do filtro. Os fatores se multiplicam.
+    stages = []
+    while factor < 0.5:
+        stages.append("atempo=0.5")
+        factor *= 2.0
+    while factor > 100.0:
+        stages.append("atempo=100")
+        factor /= 100.0
+    stages.append(f"atempo={factor}")
+    return ",".join(stages)
 
 
 def temporary_audio_path(prefix, extension):

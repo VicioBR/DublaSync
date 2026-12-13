@@ -1,0 +1,84 @@
+<h1>Video player</h1>
+<p>Use the player to locate a scene, listen to the same section in both tracks and verify a correction. The timeline, time field and waveforms let you choose where to start.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+<p><b>On this page</b></p>
+<ul>
+  <li><a href="#player.playback">Play and pause</a></li>
+  <li><a href="#player.timeline">Seek on the timeline</a></li>
+  <li><a href="#player.time">Choose a frame or time</a></li>
+  <li><a href="#player.steps">Step backward or forward</a></li>
+  <li><a href="#player.loop">Repeat a section with Loop</a></li>
+  <li><a href="#player.audio">Choose audio and adjust volume</a></li>
+  <li><a href="#player.pause-magnet">Snap a break with the pause magnet</a></li>
+  <li><a href="#player.video">Collapse video or enter fullscreen</a></li>
+  <li><a href="#player.backend">Identify the active player</a></li>
+</ul>
+</td></tr></table>
+<h2><a name="player.playback"></a>Play and pause</h2>
+<p><img src="help-image:player" width="820" alt="Dark player controls"></p>
+<ol><li>Play.</li><li>Timeline.</li><li>Player Loop.</li></ol>
+
+<p>Click <b>Play</b> to listen from the selected position. The same button becomes <b>Pause</b>. Left-clicking the video image also toggles playback.</p>
+<p>Playback is available once the media is ready. If editing the time, confirm with <b>Go</b> or <kbd>Enter</kbd> first. If the adjusted track is being prepared, playback starts when the section is ready. Read errors appear in the review status.</p>
+<p>The default shortcuts are <kbd>Space</kbd> and <kbd>P</kbd>. You can customize these shortcuts in <b>Settings</b> under <b>Keyboard shortcuts</b>. While editing a field, the editor handles its own keys.</p>
+<h2><a name="player.timeline"></a>Seek on the timeline</h2>
+<ol>
+  <li>Hover over the bar below the video to see the time. If available, a thumbnail shows the corresponding scene. Vertical marks indicate chapters in the reference file. Hover over a mark for the chapter name and start time.</li>
+  <li>Click the bar or drag the indicator to the area you want. The thumbnail hides while dragging. When paused, the precise seek is confirmed on release.</li>
+  <li>During playback, the seek can follow the drag. The player can pause to prepare the new position if a Loop range is selected or the destination is outside the adjusted audio available for listening.</li>
+</ol>
+<p>Use a thumbnail to find the scene. For an exact position, use the <a href="#player.time">time field</a> or <a href="help:waveforms.needle">waveform playhead</a>.</p>
+<h2><a name="player.time"></a>Choose a frame or time</h2>
+<p><img src="help-image:time-controls" width="320" alt="Time field, Go button and Frame selector"></p>
+<p class="figure-caption">The time field, Go button and mode selector sit on the same row.</p>
+<p><img src="help-image:time-mode" width="150" alt="Selector showing Timestamp mode"></p>
+<p class="figure-caption">Timestamp mode shows the position in milliseconds.</p>
+
+<ul>
+  <li><b>Frame.</b> Use it to inspect a video frame. If the frame rate is available, the field shows hours, minutes, seconds and frames as <code>HH:MM:SS:QQ</code>. The tooltip gives the range for the last group.</li>
+  <li><b>Timestamp.</b> Choose a position in milliseconds, including between frames. Enter <code>HH:MM:SS.mmm</code>, <code>MM:SS.mmm</code> or seconds. For example, <code>00:10.500</code> selects ten and a half seconds.</li>
+</ul>
+<p>Click a group in the field. The field arrows and <kbd>↑</kbd> and <kbd>↓</kbd> change hours, minutes, seconds or the final unit. Click <b>Go</b> or press <kbd>Enter</kbd> to seek. If the field reports an invalid time or a value outside the duration, edit it and confirm again.</p>
+<p>By default, <kbd>Ctrl+G</kbd> focuses the time field and <kbd>T</kbd> switches between <b>Frame</b> and <b>Timestamp</b> when available.</p>
+<h2><a name="player.steps"></a>Step backward or forward</h2>
+<p><img src="help-image:frame-steps" width="355" alt="Previous and next frame and one-second step controls"></p>
+<p class="figure-caption">Use the arrows with bars to step by frame and the -1 and +1 buttons to move one second at a time.</p>
+
+<p>In <b>Frame</b>, use the previous and next frame controls. In <b>Timestamp</b>, they move 1 ms. The <kbd>←</kbd> and <kbd>→</kbd> keys follow the current mode. Use the one-second buttons or <kbd>Shift+←</kbd> and <kbd>Shift+→</kbd> to move a second at a time.</p>
+<p><kbd>Home</kbd> and <kbd>End</kbd> seek to the beginning and end. If a frame seek is still running, wait for the frame before stepping again.</p>
+<h2><a name="player.loop"></a>Repeat a section with Loop</h2>
+<p><img src="help-image:loop-button" width="225" alt="Highlighted Loop button beside Play"></p>
+<p class="figure-caption">The circular arrows are highlighted when Loop is on.</p>
+<p><img src="help-image:loop-range" width="380" alt="Loop selection between A and B on both waveforms"></p>
+<p class="figure-caption">Markers A and B bound the shaded section that will repeat.</p>
+
+<ol>
+  <li>Enable <b>Loop</b>. The player opens the waveforms if they are collapsed.</li>
+  <li>In either waveform, start a left drag away from the playhead handle and select a section. The selection appears on both tracks. The control tooltip shows <b>A</b> and <b>B</b>.</li>
+  <li>Press <b>Play</b>. Playback starts at <b>A</b> and returns to it at <b>B</b>.</li>
+</ol>
+<p>Drag inside the selection to move the whole listening range. Drag an edge to resize it. Use the round handle at the top to move the playhead while Loop is active. Turn Loop off to end repetition. The default shortcut is <kbd>L</kbd>.</p>
+<p>The player Loop repeats playback for comparison. Temporal's table <b>Loop</b> and Segmented's <b>Fill</b> option choose what audio to use in a positive correction.</p>
+<h2><a name="player.audio"></a>Choose audio and adjust volume</h2>
+<p><img src="help-image:audio-source" width="205" alt="Playback source selector showing Adjusted dub"></p>
+<p class="figure-caption">Use this selector to choose what to listen to in the player.</p>
+<p><img src="help-image:level-and-volume" width="74" alt="Volume slider beside the waveforms"></p>
+<p class="figure-caption">Volume affects what you hear. The height controls affect the waveform drawing.</p>
+
+<p>Select <b>Original audio</b> to hear the reference or <b>Adjusted dub</b> for the revised plan. The two waveforms remain available for comparison. Use <kbd>Alt+1</kbd> and <kbd>Alt+2</kbd> to choose a track and <kbd>A</kbd> to switch while playing. Wait if the adjusted section is still being prepared.</p>
+<p>To compare a sound, select a short <a href="#player.loop">Loop</a>, listen to the reference and switch to the dub. Use a recognizable sound such as a beat or the start of a line.</p>
+<p>Adjust <b>Volume</b> next to the waveforms. The tooltip shows the percentage. <kbd>Alt+↑</kbd> and <kbd>Alt+↓</kbd> change volume. <kbd>Shift+V</kbd> mutes or restores it. The wheel scrolls the window over the volume control. <a href="help:waveforms.gain">Waveform height</a> controls only the track drawing.</p>
+<p>The <b>Audio level</b> meter follows the playing track. Bright lines mark peaks. <code>−∞ dB</code> means silence. A lone hyphen means no reading.</p>
+<h2><a name="player.pause-magnet"></a>Snap a break with the pause magnet</h2>
+<p><img src="help-image:pause-magnet" width="95" alt="Highlighted pause snapping icon"></p>
+<p class="figure-caption">The magnet icon is on the player bar.</p>
+
+<p>Turn on <b>Pause snapping</b> to snap the red block to a nearby pause in the dub while dragging its body or move handle. Check the snapped position before releasing and listen to the transition.</p>
+<p>Toggle it on the button or with <kbd>Shift+M</kbd>. The program remembers its state. See <a href="help:correction">Sync correction</a> for the block handles.</p>
+<h2><a name="player.video"></a>Collapse video or enter fullscreen</h2>
+<p>Drag the handle below the image upward to reduce or collapse the video and meters. The timeline and controls stay available. When collapsed, the thumbnail appears below the timeline. Drag the handle down to restore the image.</p>
+<p>Use <b>Fullscreen</b> or <kbd>F11</kbd> to expand the analysis. Use <b>Exit fullscreen</b> or <kbd>F11</kbd> again to restore the previous size. In Temporal, <kbd>Esc</kbd> also exits fullscreen. In Segmented, <kbd>Esc</kbd> can close the review. During a drag edit, <kbd>Esc</kbd> cancels the gesture first.</p>
+<p><a href="help:interface.window">See window and panel adjustments</a>.</p>
+<h2><a name="player.backend"></a>Identify the active player</h2>
+<p>The <b>FFmpeg</b> or <b>MPV</b> label identifies the active player. Hover to read the decoding mode. <b>HW</b> indicates hardware acceleration. The tooltip may identify the renderer or CPU decoding.</p>
+<p>Find <b>Video player</b> in <b>Settings</b>. <b>FFmpeg (default)</b> is the default. To use <b>MPV (optional)</b>, select a folder with libmpv and click <b>Apply</b> when it is found. If MPV becomes unavailable while opening or playing, review can switch to the default player and show why in the tooltip.</p>

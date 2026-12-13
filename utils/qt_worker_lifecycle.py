@@ -6,6 +6,10 @@ from PySide6.QtCore import QCoreApplication, QTimer
 _RETIRED_WORKERS = set()
 
 
+def retiring_workers_pending():
+    return bool(_RETIRED_WORKERS)
+
+
 def retire_worker(worker, *, cancel=False, on_finished=None,
                   retained_workers=None, poll_interval_ms=25):
     if worker is None:

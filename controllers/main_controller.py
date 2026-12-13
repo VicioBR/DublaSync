@@ -5,13 +5,15 @@ import time
 import subprocess
 import json
 from pathlib import Path
-from PySide6.QtCore import QObject, Qt, QTimer, QPoint, QSettings, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QPoint, QSettings, QUrl, QThread, Slot
+from shiboken6 import isValid
 from PySide6.QtGui import (QAction, QColor, QPen, QPainter, QPixmap, QPolygon,
                            QDesktopServices)
 from PySide6.QtWidgets import (QMessageBox, QPushButton, QHBoxLayout, QDialog, QVBoxLayout,
                                QTextEdit, QRadioButton)
 from ui.main_window import MainWindow
 from ui.components import TrackSelectionDialog, FFmpegInstallerDialog
+from ui.dialogs.analysis_message import active_analysis_window, analysis_message_box
 from ui.styles import (
     obter_estilo_btn_analyze,
     obter_estilo_btn_cancel,
@@ -23,24 +25,33 @@ from ui.styles import (
     obter_paleta_linha_comando,
     tema_cobalto_ativo,
 )
-from utils.core_logic import (get_file_info, format_time, check_dependencies,
+from utils.core_logic import (get_file_info, parse_file_info, format_time, check_dependencies,
                               check_rubberband_available, get_ffmpeg_audio_encoders,
                               )
 from utils import ffmpeg_tools as ft
 from utils import mkvtoolnix_handler as mth
 from utils.audio_sync_texts import _as_tr
 from utils.audio_encoding import normalize_audio_props, output_params, reencode_output
+from controllers.features.analysis_project import AnalysisProjectController
 from utils.number_format import format_milliseconds
 from utils.subtitles import SubtitleManager, SubtitleTrack, is_subtitle_path
 from utils.translations import tr
+from utils.auxiliary_audio_reference import AuxiliaryReference
+from utils.subtitle_evidence import SubtitleSource, SubtitleSources
+from utils.audio_track_language import audio_track_language
 from utils.segmented_texts import tr as tr_trechos
 from utils.output_directory import OutputDirectoryError, output_path_for
+from utils.output_files import safe_output_destination
+from utils.export_errors import export_disk_full, is_export_disk_full_notice
 from utils.fps_catalog import FPS_CONVERSIONS
 from utils.app_paths import sync_log_path, write_text_atomic
+from utils.storage_manager import (synclog_guard, load_policy, retain_log,
+                                   SessionLogSnapshot, clear_shared_log, read_log_clear_epoch)
 from utils.temporal_diagnostics import import_temporal_diagnostics
-from utils.media_commands import build_audio_filter_command, build_speed_filter, temporary_audio_path
-from utils.qt_worker_lifecycle import retire_worker
+from utils.media_commands import build_audio_filter_command, build_ffmpeg_mux_command, build_speed_filter, temporary_audio_path
+from utils.qt_worker_lifecycle import retire_worker, retiring_workers_pending
 from workers.tasks import SyncWorker, FFmpegWorker
+from workers.media_metadata import MediaMetadataWorker
 from workers.installer_worker import FFmpegVerifier, FFmpegInstaller
 
 
@@ -134,9 +145,55 @@ from controllers.features.batch_sync import BatchSyncController
 from controllers.features.extraction import ExtractionController
 from controllers.models import SpeedCorrectionResult
         # ====================== CONTROLLER PRINCIPAL ======================
+class MainMediaMetadataWorker(QThread):
+    """Validate a dropped media file and parse metadata without touching Qt widgets."""
+
+    def __init__(self, path, role, subtitles=()):
+        super().__init__()
+        self.path = path
+        self.role = role
+        self.subtitles = tuple(subtitles or ())
+        self.result = None
+        self.failure = None
+
+    def cancel(self):
+        self.requestInterruption()
+
+    def run(self):
+        try:
+            if self.isInterruptionRequested():
+                return
+            if not os.path.exists(self.path):
+                self.failure = ("reject", tr("media_file_not_found"))
+                return
+            command = ['ffprobe', '-v', 'error', '-print_format', 'json',
+                       '-show_format', '-show_streams', self.path]
+            result = ft.run_ffmpeg_subprocess(command, timeout=15, check=False,
+                                              cancel_check=self.isInterruptionRequested)
+            if result.returncode:
+                self.failure = ("inspect", result.stderr.strip() or tr("media_ffprobe_unknown_error"))
+                return
+            data = json.loads(result.stdout)
+            if not any(stream.get('codec_type') == 'audio' for stream in data.get('streams', [])):
+                self.failure = ("reject", tr("media_audio_track_invalid"))
+                return
+        except InterruptedError:
+            return
+        except Exception as error:
+            detail = tr("media_timeout") if isinstance(error, subprocess.TimeoutExpired) else tr(
+                "media_unexpected_error").format(value0=str(error))
+            self.failure = ("inspect", detail)
+            return
+        try:
+            if not self.isInterruptionRequested():
+                self.result = parse_file_info(data)
+        except Exception as error:
+            self.failure = ("read", error)
+
+
 class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
-    SYNCLOG_RETENTION_DAYS = 3
     SYNCLOG_CLEANUP_CHECK_MS = 60 * 60 * 1000
+    MAIN_METADATA_CANCEL_DELAY_MS = 350
     EMOJI_PATTERN = re.compile(
         "[\U0001F000-\U0001FAFF\U00002700-\U000027BF\U0000FE0F\U0000200D]"
     )
@@ -147,17 +204,29 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.view.controller = self
         self._synclog_history = ""
         self._carregar_synclog()
-        self.view.event_log_changed.connect(self._sincronizar_synclog)
+        self._synclog_flush_timer = QTimer(self)
+        self._synclog_flush_timer.setSingleShot(True)
+        self._synclog_flush_timer.setInterval(2000)
+        self._synclog_flush_timer.timeout.connect(self.flush_synclog)
+        self.view.event_log_changed.connect(self._agendar_synclog)
         self._synclog_cleanup_timer = QTimer(self)
         self._synclog_cleanup_timer.timeout.connect(self._limpar_synclog_expirado)
         self._synclog_cleanup_timer.start(self.SYNCLOG_CLEANUP_CHECK_MS)
+        self.view.destroyed.connect(self._synclog_flush_timer.stop)
+        self.view.destroyed.connect(self._synclog_cleanup_timer.stop)
         self.guide_path = self.dubbed_path = None
         self.guide_dur = self.dubbed_dur = 0
         self.guide_fps = 0.0
         self.guide_audio_idx = 0
         self.guide_has_video = False
         self.audio_info = self.analysis_result = {}
+        self._guide_metadata = self._dubbed_metadata = None
+        self._auxiliary_enabled = False
+        self._auxiliary_selection = -1
+        self._auxiliary_reference = None
+        self._auxiliary_status = "aux_unavailable"
         self.subtitle_tracks: list[SubtitleTrack] = []
+        self.guide_subtitle_tracks: list[SubtitleTrack] = []
         self._pending_audio_subtitle_request = None
         self._corrected_audio = self._process_start_time = self._last_completed_type = self._last_completed_time = None
         self._temporal_audio = None
@@ -173,6 +242,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self._sync_audio_corrected = None
         self._speed_correction_state = None
         self._operation_generation = 0
+        self._preserve_audio_only_on_cancel = False
         self.temporal_worker = None
         self.temporal_ff_worker = None
         self.temporal_dialog = None
@@ -187,6 +257,24 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.audio_sync_worker = None
         self.mkvmerge_worker = None
         self._retiring_workers = []
+        self._closing_main = False
+        self._closing_application = False
+        self._main_close_timer = QTimer(self)
+        self._main_close_timer.setInterval(50)
+        self._main_close_timer.timeout.connect(self.view.close)
+        self.view.destroyed.connect(self._main_close_timer.stop)
+        self._main_metadata_worker = None
+        self._main_metadata_actions = None
+        self._main_metadata_cancel_timer = QTimer(self)
+        self._main_metadata_cancel_timer.setSingleShot(True)
+        self._main_metadata_cancel_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._main_metadata_cancel_timer.setInterval(self.MAIN_METADATA_CANCEL_DELAY_MS)
+        self._main_metadata_cancel_timer.timeout.connect(self._show_main_metadata_cancel)
+        self.view.destroyed.connect(self._main_metadata_cancel_timer.stop)
+        self._main_metadata_pending = {}
+        self._main_metadata_retiring = []
+        self._segmented_metadata_worker = None
+        self._segmented_metadata_context = None
         ft.refresh_path()
         try:
             check_dependencies()
@@ -199,6 +287,8 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.setup_sync_audio_button()
         self.setup_temporal_button()
         self.setup_segmented_button()
+        self.view.contextual_help.associate_sync_outputs(self)
+        self.analysis_projects = AnalysisProjectController(self)
         self.connect_signals()
         self._setup_ffmpeg_menu_action()
         self._setup_mkvtoolnix_menu_action()
@@ -222,32 +312,42 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
 
     def _carregar_synclog(self) -> None:
         """Prepara o histórico persistente sem preencher o Log de Eventos."""
-        self._synclog_path = sync_log_path(migrate_legacy=True)
+        self._synclog_path = sync_log_path()
         self._synclog_write_error = ""
-        self._limpar_synclog_expirado()
+        self._synclog_snapshot = SessionLogSnapshot()
+        self._synclog_last_flush = None
         try:
-            import_temporal_diagnostics(self._synclog_path)
+            with synclog_guard(self._synclog_path):
+                sync_log_path(migrate_legacy=True)
+                self._synclog_snapshot = SessionLogSnapshot(epoch=read_log_clear_epoch(self._synclog_path))
+                # Date legacy records before importing crash reports changes file mtime.
+                if self._synclog_path.is_file():
+                    original = self._synclog_path.read_text(encoding="utf-8", errors="replace")
+                    retained = retain_log(original, fallback=datetime.datetime.fromtimestamp(
+                        self._synclog_path.stat().st_mtime))
+                    if retained != original.strip():
+                        write_text_atomic(self._synclog_path, retained)
+                try:
+                    import_temporal_diagnostics(self._synclog_path)
+                except OSError as error:
+                    self._synclog_write_error = str(error)
+                if self._synclog_path.is_file():
+                    original = self._synclog_path.read_text(encoding="utf-8", errors="replace")
+                    history = retain_log(self._sanitizar_log_arquivo(original),
+                        fallback=datetime.datetime.fromtimestamp(self._synclog_path.stat().st_mtime))
+                    if history != original.strip():
+                        write_text_atomic(self._synclog_path, history)
         except OSError as error:
-            # Uma captura indisponível não impede carregar o histórico normal.
-            # O arquivo auxiliar permanece para uma tentativa posterior.
-            self._synclog_write_error = str(error)
-        try:
-            with open(self._synclog_path, "r", encoding="utf-8") as file:
-                original_content = file.read()
-            self._synclog_history = self._sanitizar_log_arquivo(original_content).strip()
-            if self._synclog_history != original_content.strip():
-                write_text_atomic(self._synclog_path, self._synclog_history)
-        except FileNotFoundError:
-            self._synclog_history = ""
-        except OSError as error:
-            self._synclog_history = ""
             self._synclog_write_error = str(error)
         self._atualizar_status_synclog()
 
     def _atualizar_status_synclog(self) -> None:
         if hasattr(self.view, "set_synclog_status"):
             path = str(getattr(self, "_synclog_path", sync_log_path()))
-            has_history = os.path.isfile(path) and os.path.getsize(path) > 0
+            try:
+                has_history = os.path.getsize(path) > 0
+            except OSError:
+                has_history = False
             self.view.set_synclog_status(
                 path,
                 has_history,
@@ -257,37 +357,85 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
     def limpar_logs(self) -> None:
         """Limpa o histórico salvo e os logs da sessão após a seleção do usuário."""
         # Grava primeiro: uma falha mantém os logs visíveis e em memória.
-        write_text_atomic(self._synclog_path, "")
+        with synclog_guard(self._synclog_path):
+            epoch = clear_shared_log(self._synclog_path)
+        self._synclog_snapshot = SessionLogSnapshot(epoch=epoch)
+        self._synclog_last_flush = None
+        self._synclog_flush_timer.stop()
+        self._synclog_retry_delay = 2000
+        self._synclog_flush_timer.setInterval(2000)
         self._synclog_history = ""
         self._synclog_write_error = ""
-        settings = QSettings("Vicio", "DublaSync")
-        settings.setValue("synclog_last_cleanup", datetime.datetime.now().isoformat())
-        settings.sync()
         self.view.set_event_log_content("")
         self.view.console_text.clear()
         self._atualizar_status_synclog()
 
-    def _sincronizar_synclog(self, content: str) -> None:
+    def _agendar_synclog(self, content: str) -> None:
+        """Agrupa eventos normais em uma janela fixa, sem adiar indefinidamente."""
+        if not self._synclog_flush_timer.isActive():
+            self._synclog_flush_timer.start()
+
+    def flush_synclog(self, *, wait=False) -> None:
+        """Persiste o estado atual antes de abrir o histórico ou sair."""
+        self._synclog_flush_timer.stop()
+        if isinstance(self.view, QObject) and not isValid(self.view):
+            return
+        log_text = self.view.log_text
+        if isinstance(log_text, QObject) and not isValid(log_text):
+            return
+        if wait:
+            self._sincronizar_synclog(log_text.toPlainText(), wait=True)
+        else:
+            self._sincronizar_synclog(log_text.toPlainText())
+
+    def _sincronizar_synclog(self, content: str, *, wait=False) -> None:
         """Acrescenta a sessão atual ao histórico persistente do SyncLog."""
         current_log = self._sanitizar_log_arquivo(content).strip()
-        if current_log and self._synclog_history:
-            combined_log = (
-                f"{current_log}\n\n{self.view.LOG_SEPARATOR}\n\n{self._synclog_history}"
-            )
-        else:
-            combined_log = current_log or self._synclog_history
         try:
-            write_text_atomic(self._synclog_path, combined_log)
+            with synclog_guard(self._synclog_path, timeout=1.0 if wait else 0):
+                policy = load_policy()
+                epoch = read_log_clear_epoch(self._synclog_path)
+                def fingerprint():
+                    try:
+                        stat = self._synclog_path.stat()
+                        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                    except FileNotFoundError:
+                        return None
+                now = time.monotonic()
+                cached = getattr(self, "_synclog_last_flush", None)
+                stamp = fingerprint()
+                if (cached is not None and cached[:4] == (current_log, policy, stamp, epoch)
+                        and now - cached[4] < 60 and not self._synclog_write_error):
+                    return
+                try:
+                    persisted = self._synclog_path.read_text(encoding="utf-8", errors="replace")
+                except FileNotFoundError:
+                    persisted = ""
+                snapshot = getattr(self, "_synclog_snapshot", SessionLogSnapshot(epoch=epoch))
+                retained, next_snapshot = snapshot.prepare(current_log, persisted, epoch, policy)
+                if retained != persisted:
+                    write_text_atomic(self._synclog_path, retained)
+                self._synclog_snapshot = next_snapshot
+                self._synclog_last_flush = (current_log, policy, fingerprint(), epoch, now)
             self._synclog_write_error = ""
+            self._synclog_retry_delay = 2000
+            self._synclog_flush_timer.setInterval(2000)
             self._atualizar_status_synclog()
         except OSError as error:
             error_text = str(error)
             if error_text != self._synclog_write_error:
                 self._synclog_write_error = error_text
-                has_history = self._synclog_path.is_file() and self._synclog_path.stat().st_size > 0
-                self.view.set_synclog_status(
-                    str(self._synclog_path), has_history, error_text
-                )
+                try:
+                    has_history = self._synclog_path.stat().st_size > 0
+                except OSError:
+                    has_history = False
+                self.view.set_synclog_status(str(self._synclog_path), has_history, error_text)
+            # A failed write does not advance the published snapshot. Retry
+            # even if no further events arrive; avoid spinning on a busy file.
+            if not wait:
+                delay = getattr(self, "_synclog_retry_delay", 2000)
+                self._synclog_flush_timer.start(delay)
+                self._synclog_retry_delay = min(delay * 2, 30000)
 
     @classmethod
     def _sanitizar_log_arquivo(cls, content: str) -> str:
@@ -295,37 +443,9 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         return cls.EMOJI_PATTERN.sub("", content)
 
     def _limpar_synclog_expirado(self) -> None:
-        """Exclui o histórico ao completar dez dias desde a última limpeza."""
-        settings = QSettings("Vicio", "DublaSync")
-        now = datetime.datetime.now()
-        saved_value = settings.value("synclog_last_cleanup", "")
-        try:
-            last_cleanup = datetime.datetime.fromisoformat(str(saved_value))
-        except (TypeError, ValueError):
-            try:
-                last_cleanup = datetime.datetime.fromtimestamp(
-                    os.path.getmtime(self._synclog_path)
-                )
-            except OSError:
-                last_cleanup = now
-
-        was_cleaned = now - last_cleanup >= datetime.timedelta(
-            days=self.SYNCLOG_RETENTION_DAYS
-        )
-        if was_cleaned:
-            try:
-                os.remove(self._synclog_path)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                return
-            self._synclog_history = ""
-            last_cleanup = now
-
-        settings.setValue("synclog_last_cleanup", last_cleanup.isoformat())
-        self._atualizar_status_synclog()
-        if was_cleaned and hasattr(self.view, "log_text"):
-            self._sincronizar_synclog(self.view.log_text.toPlainText())
+        """Reaplica retenção individual sem apagar toda a sessão."""
+        self._synclog_last_flush = None
+        self.flush_synclog()
 
     def _iniciar_grupo_log_atual(self) -> None:
         """Mantém no topo o bloco referente ao arquivo atualmente processado."""
@@ -365,7 +485,9 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         # Invalida callbacks enfileirados de workers pertencentes à operação
         # anterior. Isso evita que uma análise cancelada altere a UI depois que
         # a pessoa já carregou outros arquivos.
+        self._cancel_segmented_metadata()
         self._operation_generation += 1
+        self._preserve_audio_only_on_cancel = False
         self._process_start_time = None
         self._complete_analysis_start_time = None
         self._last_completed_type = None
@@ -469,18 +591,11 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             return
         state["corrected_audio_path"] = corrected_path
         self.view.log_message(tr("mkv_analise2"))
-        try:
-            corrected_duration, _, _, _ = get_file_info(corrected_path)
-        except Exception as e:
-            self._speed_correction_state = None
-            self.operation_error(str(e))
-            return
-
         self._worker2 = SyncWorker(
             self.guide_path,
             corrected_path,
             self.guide_dur,
-            corrected_duration,
+            None,  # SyncWorker probes the corrected duration off the UI thread.
             self.guide_audio_idx,
             0
         )
@@ -763,26 +878,37 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         )
         return "\n" in value or any(marker in value for marker in technical_markers)
 
-    def _mostrar_mensagem(self, nivel: str, titulo: str, texto: str) -> None:
-        if nivel == "erro" and self._erro_tecnico(texto):
+    def _confirm_manual_analysis(self, *, analysis_window=None):
+        from ui.dialogs.inconclusive_analysis import confirm_manual_analysis
+        if analysis_window is None:
+            analysis_window = active_analysis_window(self)
+        return confirm_manual_analysis(self.view, self._estilizar_msgbox, analysis_window=analysis_window)
+
+    def _analysis_message_box(self, analysis_window=None):
+        if analysis_window is None:
+            analysis_window = active_analysis_window(self)
+        return analysis_message_box(self.view, analysis_window)
+
+    def _mostrar_mensagem(self, nivel: str, titulo: str, texto: str, *, analysis_window=None) -> None:
+        if nivel == "erro" and not is_export_disk_full_notice(texto) and self._erro_tecnico(texto):
             # O detalhe permite diagnóstico no Log de Eventos, mas não é útil
             # nem legível para quem está usando a interface.
             self.view.log_message(tr("log_technical_error").format(value0=texto))
             titulo = tr("operation_failed_title")
             texto = tr("operation_failed_message")
-        msg = QMessageBox(self.view)
+        msg = self._analysis_message_box(analysis_window)
         msg.setWindowTitle(titulo)
         msg.setText(texto)
         msg.setStandardButtons(QMessageBox.StandardButton.Ok)
         self._estilizar_msgbox(msg, nivel)
         msg.exec()
 
-    def _mostrar_sucesso_com_pasta(self, titulo: str, texto: str, file_path: str) -> None:
-        msg = QMessageBox(self.view)
+    def _mostrar_sucesso_com_pasta(self, titulo: str, texto: str, file_path: str, *, analysis_window=None) -> None:
+        msg = self._analysis_message_box(analysis_window)
         msg.setWindowTitle(titulo)
         msg.setText(texto)
         btn_pasta = msg.addButton(tr("btn_abrir_pasta"), QMessageBox.ButtonRole.AcceptRole)
-        btn_ok = msg.addButton("OK", QMessageBox.ButtonRole.RejectRole)
+        btn_ok = msg.addButton(tr("qt_ok"), QMessageBox.ButtonRole.RejectRole)
         msg.setDefaultButton(btn_ok)
         self._estilizar_msgbox(msg, "sucesso")
         msg.exec()
@@ -799,10 +925,17 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             except Exception as e:
                 self.view.log_message(tr("log_folder_open_error").format(value0=e))
 
-    def _check_and_get_output_path(self, desired_path: str, on_overwrite_all=None):
+    def _check_and_get_output_path(self, desired_path: str, on_overwrite_all=None, *, analysis_window=None):
+        sources = [getattr(self, "guide_path", None), getattr(self, "dubbed_path", None)]
+        for track in getattr(self, "subtitle_tracks", ()):
+            sources.extend(SubtitleManager.related_paths(track.path))
+        protected = str(safe_output_destination(desired_path, sources))
+        if protected != str(desired_path):
+            self.view.log_message(tr("output_source_protected").format(path=protected))
+            return protected
         if not os.path.exists(desired_path):
             return desired_path
-        msg = QMessageBox(self.view)
+        msg = self._analysis_message_box(analysis_window)
         msg.setWindowTitle(tr("dlg_arquivo_existe_titulo"))
         msg.setText(tr("dlg_arquivo_existe_msg").format(arquivo=os.path.basename(desired_path)))
         btn_sobrescrever = msg.addButton(tr("btn_sobrescrever"), QMessageBox.ButtonRole.AcceptRole)
@@ -829,13 +962,21 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         while os.path.exists(novo_path):
             contador += 1
             novo_path = f"{base} ({contador}){ext}"
-        return novo_path
+        return str(safe_output_destination(novo_path, sources))
 
     def _output_path_for(self, source_path: str, filename: str):
         """Resolve a saída compartilhada sem alterar a política de colisões."""
         try:
             return str(output_path_for(source_path, filename))
         except OutputDirectoryError as exc:
+            if getattr(self, "_temporal_point_dialog", None) is not None:
+                failure = export_disk_full(exc)
+                if failure is not None:
+                    is_video = filename.lower().endswith(".mkv") or getattr(self, "_temporal_video_output", None)
+                    self.view.log_technical_message(f"[TEMPORAL] Falha ao preparar a pasta de saída - {failure}")
+                    self._mostrar_mensagem("erro", tr("export_disk_full_title"),
+                                           failure.notice(audio_only=not is_video))
+                    return None
             self._mostrar_mensagem(
                 "aviso", tr("output_folder_error_title"), str(exc)
             )
@@ -850,48 +991,116 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         )
         return os.path.splitext(os.path.basename(source_path or ""))[0]
 
-    def _validar_arquivo_midia(self, filepath: str, tipo_guia: str) -> bool:
-        data_hora = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-        if not os.path.exists(filepath):
-            self._registrar_rejeicao(filepath, tipo_guia, data_hora, tr("media_file_not_found"))
-            return False
-        creationflags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-        cmd = ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filepath]
+    def _start_main_media_metadata(self, path, role, subtitles=()):
+        self._cancel_segmented_metadata()
+        worker = self._main_metadata_worker
+        if worker is not None:
+            # A second card may be dropped before the first probe completes.
+            # Preserve both roles; for the same role, only the newest file wins.
+            if worker.role != role:
+                self._main_metadata_pending[role] = (path, role, subtitles)
+                return
+            self._main_metadata_worker = None
+            retire_worker(worker, cancel=True, retained_workers=self._main_metadata_retiring)
+        if self._main_metadata_actions is None:
+            buttons = [self.view.btn_analyze, self.btn_segmented, self.btn_temporal,
+                       self.btn_sync_audio, self.btn_mux]
+            buttons.extend(getattr(self, name) for name in ("btn_cmd", "btn_output_folder")
+                           if hasattr(self, name))
+            cancel = self.view.btn_cancel
+            self._main_metadata_actions = ([(button, button.isEnabled()) for button in buttons],
+                                           not cancel.isHidden(), cancel.isEnabled())
+            for button in buttons:
+                button.setEnabled(False)
+            # Keep the layout stable for short probes. Disable the actions
+            # immediately, but show cancellation only for an ongoing slow probe.
+            if not cancel.isHidden():
+                cancel.setEnabled(True)
+        worker = self._main_metadata_worker = MainMediaMetadataWorker(path, role, subtitles)
+        worker.finished.connect(self._finish_main_media_metadata, Qt.ConnectionType.QueuedConnection)
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                timeout=15,
-                creationflags=creationflags
-            )
-            if result.returncode != 0:
-                erro_tecnico = result.stderr.strip() or tr("media_ffprobe_unknown_error")
-                self.view.log_message(
-                    tr("log_media_inspect_error").format(value0=data_hora, value1=tipo_guia, value2=filepath, value3=erro_tecnico)
-                )
-                self._mostrar_erro_arquivo_incompativel()
-                return False
-            data = json.loads(result.stdout)
-            tem_audio = any(s.get('codec_type') == 'audio' for s in data.get('streams', []))
-            if not tem_audio:
-                self._registrar_rejeicao(
-                    filepath,
-                    tipo_guia,
-                    data_hora,
-                    tr("media_audio_track_invalid")
-                )
-                return False
-            return True
-        except Exception as e:
-            motivo = "Tempo limite excedido." if isinstance(e, subprocess.TimeoutExpired) else tr("media_unexpected_error").format(value0=str(e))
-            self.view.log_message(
-                tr("log_media_inspect_error").format(value0=data_hora, value1=tipo_guia, value2=filepath, value3=motivo)
-            )
-            self._mostrar_erro_arquivo_incompativel()
-            return False
+            worker.start()
+            if self.view.btn_cancel.isHidden() and not self._main_metadata_cancel_timer.isActive():
+                self._main_metadata_cancel_timer.start()
+        except Exception as error:
+            self._cancel_main_media_metadata()
+            self._mostrar_mensagem("erro", tr("popup_erro"), str(error))
+
+    @Slot()
+    def _show_main_metadata_cancel(self):
+        worker = self._main_metadata_worker
+        if (worker is not None and not worker.isFinished()
+                and self._main_metadata_actions is not None and isValid(self.view)):
+            self.view.btn_cancel.setEnabled(True)
+            self.view.btn_cancel.show()
+
+    def _restore_main_metadata_actions(self):
+        self._main_metadata_cancel_timer.stop()
+        actions, self._main_metadata_actions = self._main_metadata_actions, None
+        if actions is None or not isValid(self.view):
+            return
+        buttons, visible, enabled = actions
+        for button, was_enabled in buttons:
+            button.setEnabled(was_enabled)
+        self.view.btn_cancel.setEnabled(enabled)
+        self.view.btn_cancel.setVisible(visible)
+
+    @Slot()
+    def _cancel_main_media_metadata(self):
+        worker = getattr(self, "_main_metadata_worker", None)
+        self._main_metadata_worker = None
+        self._main_metadata_pending.clear()
+        self._restore_main_metadata_actions()
+        if worker is not None:
+            retire_worker(worker, cancel=True, retained_workers=self._main_metadata_retiring)
+
+    def shutdown_main_media_metadata(self):
+        self._cancel_segmented_metadata()
+        self._cancel_main_media_metadata()
+        for worker in list(self._main_metadata_retiring):
+            if worker.isRunning():
+                worker.cancel()
+                worker.wait(3000)
+
+    @Slot()
+    def _finish_main_media_metadata(self):
+        worker = self.sender()
+        if worker is not self._main_metadata_worker or worker is None:
+            return
+        self._main_metadata_worker = None
+        self._restore_main_metadata_actions()
+        result, failure = worker.result, worker.failure
+        path, role, subtitles = worker.path, worker.role, worker.subtitles
+        retire_worker(worker, retained_workers=self._main_metadata_retiring)
+        if not isValid(self.view):
+            return
+        try:
+            if failure is not None:
+                category, detail = failure
+                stamp = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+                if category == "reject":
+                    self._registrar_rejeicao(path, role, stamp, detail)
+                elif category == "inspect":
+                    self.view.log_message(tr("log_media_inspect_error").format(
+                        value0=stamp, value1=role, value2=path, value3=detail))
+                    self._mostrar_erro_arquivo_incompativel()
+                elif self._is_ffmpeg_missing(detail):
+                    self.open_ffmpeg_installer()
+                else:
+                    key = "falha_ler_guia" if role == "GUIA" else "falha_ler_dublado"
+                    self._mostrar_mensagem("erro", tr("popup_erro"), tr(key).format(erro=detail))
+                return
+            if result is None:
+                return
+            if role == "GUIA":
+                self._apply_guide_metadata(path, result, subtitles)
+            else:
+                self._apply_dubbed_metadata(path, result, subtitles)
+        finally:
+            if (isValid(self.view) and self._main_metadata_worker is None
+                    and self._main_metadata_pending):
+                role = next(iter(self._main_metadata_pending))
+                self._start_main_media_metadata(*self._main_metadata_pending.pop(role))
 
     def _registrar_rejeicao(self, filepath, tipo_guia, data_hora, motivo):
         self.view.log_message(tr("log_media_unsupported").format(value0=data_hora, value1=tipo_guia, value2=filepath, value3=motivo))
@@ -953,7 +1162,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
 
     def _on_ffmpeg_verified(self, info: dict) -> None:
         dlg = getattr(self, "ffmpeg_dialog", None)
-        if not dlg:
+        if not dlg or self._closing_main:
             return
         if info["ok"]:
             ft.marcar_ffmpeg_configurado()
@@ -1150,7 +1359,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.btn_mux.hide()
         self.btn_mux.clicked.connect(self._on_sync_video_clicked)
         self._inserir_botao_na_barra_acoes(self.btn_mux, after_widget=self.view.btn_analyze)
-        self.view.watch_sync_action_button(self.btn_mux)
+        self.view.watch_sync_action_button(self.btn_mux, "mux")
 
     def setup_sync_audio_button(self):
         self.btn_sync_audio = QPushButton(self._sync_audio_button_text(), self.view)
@@ -1163,7 +1372,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.btn_sync_audio.clicked.connect(self._on_sync_audio_clicked)
         self._inserir_botao_na_barra_acoes(
             self.btn_sync_audio, fallback_index=2, after_widget=self.btn_mux)
-        self.view.watch_sync_action_button(self.btn_sync_audio)
+        self.view.watch_sync_action_button(self.btn_sync_audio, "sync_audio")
 
     def setup_temporal_button(self):
         self.btn_temporal = QPushButton(tr("btn_analise_temporal"), self.view)
@@ -1180,7 +1389,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             fallback_index=3,
             after_widget=after
         )
-        self.view.watch_sync_action_button(self.btn_temporal)
+        self.view.watch_sync_action_button(self.btn_temporal, "temporal")
 
     def setup_segmented_button(self):
         self.btn_segmented = QPushButton(tr_trechos("segmentada_btn"), self.view)
@@ -1193,45 +1402,125 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.btn_segmented.clicked.connect(self._on_segmented_clicked)
         self._inserir_botao_na_barra_acoes(
             self.btn_segmented, fallback_index=4, after_widget=self.btn_temporal)
-        self.view.watch_sync_action_button(self.btn_segmented)
+        self.view.watch_sync_action_button(self.btn_segmented, "segmented")
 
     def open_segmented_analysis(self, *, continue_normal_analysis: bool = False):
-        if not (self.guide_path and self.dubbed_path
-                and (self.guide_has_video or continue_normal_analysis)):
+        if not (self.guide_path and self.dubbed_path):
+            return
+        if self._main_metadata_worker is not None or self._segmented_metadata_worker is not None:
             return
         if self._segmented_panel is not None:
             self._segmented_panel._unified_window.start_analysis()
             return
         if self.view.btn_cancel.isVisible():
             return
+        # The normal action bar already provides cancellation; no modal dialog
+        # is needed for this short metadata preflight. Restore its original
+        # visibility before binding the review, so its own snapshot stays valid.
+        buttons = [self.view.btn_analyze, self.view.btn_cancel, self.btn_segmented,
+                   self.btn_temporal, self.btn_sync_audio, self.btn_mux]
+        buttons.extend(getattr(self, name) for name in ("btn_cmd", "btn_output_folder")
+                       if hasattr(self, name))
+        visibility = {button: (not button.isHidden(), button.isEnabled()) for button in buttons}
+        self._segmented_metadata_context = (
+            self._operation_generation, continue_normal_analysis, visibility)
+        worker = self._segmented_metadata_worker = MediaMetadataWorker((self.dubbed_path,), get_file_info)
+        action = self.view.btn_analyze if continue_normal_analysis else self.btn_segmented
         try:
-            from ui.dialogs.correction_mode import confirm_segmented_full_reencode
-            from ui.dialogs.segmented_analysis_dialog import SegmentedAnalysisDialog
-            _, _, _, streams = get_file_info(self.dubbed_path)
-            selected = self.audio_info.get("index", 0)
-            stream = streams[selected]
-            window = SegmentedAnalysisDialog(
-                self.view, self.guide_path, self.guide_audio_idx, self.guide_dur,
-                self.dubbed_path, selected, self.dubbed_dur, stream,
-                self.subtitle_tracks, self.view.log_message,
-                self._mostrar_mensagem,
-                lambda path: self._mostrar_sucesso_com_pasta(
-                    tr("popup_sucesso"), path, path),
-                self._choose_temporal_output_mode,
-                lambda reason: confirm_segmented_full_reencode(
-                    self.view, reason, self._estilizar_msgbox),
-                self._iniciar_log_saida_segmentada,
-                self.view.log_technical_message,
-                output_path_resolver=self._check_and_get_output_path,
-                has_video=self.guide_has_video)
-            panel = window.backend
-            self._segmented_panel = panel
-            self._normal_analysis_after_segmented = continue_normal_analysis
+            self._mostrar_acao_em_andamento(action)
+            worker.finished.connect(self._finish_segmented_metadata, Qt.ConnectionType.QueuedConnection)
+            worker.start()
+        except Exception as error:
+            self._cancel_segmented_metadata()
+            self._mostrar_mensagem("erro", tr("popup_erro"), str(error))
+
+    def _release_segmented_metadata(self, *, cancel=False):
+        worker = getattr(self, "_segmented_metadata_worker", None)
+        if worker is None:
+            return None
+        context = self._segmented_metadata_context
+        self._segmented_metadata_worker = None
+        self._segmented_metadata_context = None
+        retire_worker(worker, cancel=cancel, retained_workers=self._main_metadata_retiring)
+        if not isValid(self.view) or context[0] != self._operation_generation:
+            return None
+        _, continue_normal_analysis, visibility = context
+        for button, (visible, enabled) in visibility.items():
+            button.setEnabled(enabled)
+            button.setVisible(visible)
+        return continue_normal_analysis
+
+    def _cancel_segmented_metadata(self):
+        continuation = self._release_segmented_metadata(cancel=True)
+        if continuation is not None:
+            self._restore_cancelled_segmented_open(continuation)
+
+    @Slot()
+    def _finish_segmented_metadata(self):
+        worker = self.sender()
+        if worker is None or worker is not self._segmented_metadata_worker:
+            return
+        metadata, error = worker.result, worker.error
+        cancelled = worker.isInterruptionRequested()
+        continue_normal_analysis = self._release_segmented_metadata()
+        if continue_normal_analysis is None:
+            return
+        try:
+            if cancelled or (metadata is None and error is None):
+                self._restore_cancelled_segmented_open(continue_normal_analysis)
+                return
+            if error is not None:
+                raise error
+            _, _, _, streams = metadata[0]
+            window = self._build_segmented_window(streams[self.audio_info.get("index", 0)])
+            self._bind_segmented_window(window, continue_normal_analysis=continue_normal_analysis)
+            window.start_analysis()
+        except Exception as error:
+            if not isValid(self.view):
+                return
+            if self._segmented_panel is not None:
+                self._segmented_panel.close()
+            self._restore_cancelled_segmented_open(continue_normal_analysis)
+            self._mostrar_mensagem("erro", tr("popup_erro"), str(error))
+
+    def _restore_cancelled_segmented_open(self, continue_normal_analysis):
+        if continue_normal_analysis:
+            self._normal_analysis_after_segmented = False
+            self._complete_analysis_start_time = None
+            self._analyze_hidden_after_click = False
+            self.view.btn_analyze.show()
+        self._segmented_hidden_after_click = False
+        self._atualizar_botao_analise_segmentada()
+
+    def _build_segmented_window(self, stream):
+        from ui.dialogs.correction_mode import confirm_segmented_full_reencode
+        from ui.dialogs.segmented_analysis_dialog import SegmentedAnalysisDialog
+
+        window = SegmentedAnalysisDialog(
+            self.view, self.guide_path, self.guide_audio_idx, self.guide_dur,
+            self.dubbed_path, self.audio_info.get("index", 0), self.dubbed_dur, stream,
+            self.subtitle_tracks, self.view.log_message,
+            lambda level, title, message: self._mostrar_mensagem(level, title, message, analysis_window=window),
+            lambda path: self._mostrar_sucesso_com_pasta(tr("popup_sucesso"), path, path, analysis_window=window),
+            lambda: self._choose_temporal_output_mode(analysis_window=window),
+            lambda reason: confirm_segmented_full_reencode(
+                self.view, reason, self._estilizar_msgbox, analysis_window=window),
+            self._iniciar_log_saida_segmentada, self.view.log_technical_message,
+            output_path_resolver=lambda path: self._check_and_get_output_path(path, analysis_window=window),
+            reference_fps=self.guide_fps if self.guide_has_video else 0.0,
+            has_video=self.guide_has_video, projects=self.analysis_projects,
+            confirm_manual_cb=lambda: self._confirm_manual_analysis(analysis_window=window),
+            auxiliary=getattr(self, "_auxiliary_reference", None),
+            auxiliary_report=self._auxiliary_report, subtitle_sources=self._subtitle_sources())
+        return window
+
+    def _bind_segmented_window(self, window, *, continue_normal_analysis=False, analyzing=True):
+        panel = self._segmented_panel = window.backend
+        self._normal_analysis_after_segmented = continue_normal_analysis
+        if analyzing:
             widgets = [
-                self.view.result_label, self.view.console_text,
-                self.view.btn_analyze,
-                self.view.btn_cancel, self.btn_segmented,
-                self.btn_temporal, self.btn_sync_audio, self.btn_mux,
+                self.view.result_label, self.view.console_text, self.view.btn_analyze,
+                self.view.btn_cancel, self.btn_segmented, self.btn_temporal, self.btn_sync_audio, self.btn_mux,
             ]
             widgets.extend(getattr(self, name) for name in ("btn_cmd", "btn_output_folder")
                            if hasattr(self, name))
@@ -1240,21 +1529,11 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             }
             for widget in widgets:
                 widget.hide()
-            panel.closed.connect(self._on_segmented_panel_closed)
-            panel.state_changed.connect(self._on_segmented_state_changed)
-            panel.report_changed.connect(self._on_segmented_analysis_report)
-            window.analysis_started.connect(self._on_segmented_analysis_started)
-            window.analysis_finished.connect(self._on_segmented_analysis_finished)
-            window.start_analysis()
-        except Exception as error:
-            if self._segmented_panel is not None:
-                self._segmented_panel.close()
-            if continue_normal_analysis:
-                self._normal_analysis_after_segmented = False
-                self._complete_analysis_start_time = None
-                self._analyze_hidden_after_click = False
-                self.view.btn_analyze.show()
-            self._mostrar_mensagem("erro", tr("popup_erro"), str(error))
+        panel.closed.connect(self._on_segmented_panel_closed)
+        panel.state_changed.connect(self._on_segmented_state_changed)
+        panel.report_changed.connect(self._on_segmented_analysis_report)
+        window.analysis_started.connect(self._on_segmented_analysis_started)
+        window.analysis_finished.connect(self._on_segmented_analysis_finished)
 
     def _on_segmented_analysis_started(self):
         self._complete_analysis_start_time = (
@@ -1279,10 +1558,14 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         panel = self._segmented_panel
         if panel is None:
             return
+        window = panel._unified_window
+        speed_diagnosis = bool(panel.analysis and
+                               panel.analysis.get("diagnostico", {}).get("requires_speed_correction"))
         continue_normal = bool(
             self._normal_analysis_after_segmented
             and panel.analysis is not None
             and not panel.analysis["ops"]
+            and not panel.analysis.get("manual_review", False)
         )
         started_at = self._complete_analysis_start_time
         self._complete_analysis_start_time = None
@@ -1293,8 +1576,8 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             self.view.btn_analyze.hide()
             self.start_analysis(started_at=started_at)
             return
-        if panel._unified_window.review is None:
-            # Sem revisão, a mensagem permanece na área principal.
+        if window.review is None and not window.isVisible():
+            # Sem janela de resultado, a mensagem permanece na área principal.
             panel.close()
         else:
             for widget, (visible, enabled) in self._segmented_previous_visibility.items():
@@ -1302,8 +1585,16 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
                 widget.setVisible(visible)
             self.btn_sync_audio.hide()
             self.btn_mux.hide()
-            self.view.result_label.setText(self.view.progress_lbl.text())
-        self._console_end()
+            if window.review is not None:
+                self.view.result_label.setText(self.view.progress_lbl.text())
+            elif speed_diagnosis:
+                self.view.result_label.setText(panel.result.text())
+        if panel._inconclusive_diagnosis:
+            self.view.progress_lbl.setText(tr("analysis_inconclusive_title"))
+            self.view.result_label.hide()
+            self.view.console_text.show()
+        else:
+            self._console_end()
         self.view.btn_cancel.hide()
         self.btn_segmented.setEnabled(True)
         self._segmented_hidden_after_click = False
@@ -1317,7 +1608,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             self.save_analysis_log(report)
 
     def _on_segmented_clicked(self):
-        if not (self.guide_path and self.dubbed_path and self.guide_has_video):
+        if not (self.guide_path and self.dubbed_path):
             return
         self._segmented_hidden_after_click = True
         self.btn_segmented.hide()
@@ -1325,7 +1616,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
 
     def _atualizar_botao_analise_segmentada(self):
         self.btn_segmented.setVisible(bool(
-            self.guide_path and self.dubbed_path and self.guide_has_video
+            self.guide_path and self.dubbed_path
             and not self._segmented_hidden_after_click))
 
     def _on_segmented_panel_closed(self):
@@ -1348,6 +1639,9 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self._segmented_hidden_after_click = False
         self.btn_segmented.setEnabled(True)
         self._atualizar_botao_analise_segmentada()
+        if panel._inconclusive_diagnosis:
+            self.view.result_label.hide()
+            self.view.console_text.show()
         self.view.show()
         self.view.raise_()
         self.view.activateWindow()
@@ -1414,6 +1708,12 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.open_temporal_analysis()
 
     def _on_main_cancel_clicked(self):
+        if self._main_metadata_worker is not None:
+            self._cancel_main_media_metadata()
+            return
+        if self._segmented_metadata_worker is not None:
+            self._cancel_segmented_metadata()
+            return
         if self._segmented_panel is not None:
             self._normal_analysis_after_segmented = False
             self._complete_analysis_start_time = None
@@ -1440,22 +1740,87 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
     # ====================== FLUXO DE ARQUIVOS (CARDS) ======================
     def connect_signals(self):
         self.view.card_guide.file_dropped.connect(self.handle_guide_dropped)
+        self.view.card_guide.files_dropped.connect(self.handle_guide_files_dropped)
         self.view.card_dubbed.files_dropped.connect(self.handle_dubbed_files_dropped)
         self.view.card_guide.file_cleared.connect(self.handle_guide_cleared)
         self.view.card_dubbed.file_cleared.connect(self.handle_dubbed_cleared)
         self.view.btn_analyze.clicked.connect(self._on_main_analyze_clicked)
         self.view.btn_cancel.clicked.connect(self._on_main_cancel_clicked)
         self.view.idioma_changed.connect(self.retraduzir_relatorio)
+        control = getattr(self.view, "auxiliary_audio", None)
+        if control is not None:
+            control.checkbox.toggled.connect(self._change_auxiliary_audio)
+            control.choice.currentIndexChanged.connect(self._change_auxiliary_audio)
+
+    def _refresh_auxiliary_audio(self):
+        self._auxiliary_reference = None
+        if self._auxiliary_enabled:
+            self._auxiliary_reference = AuxiliaryReference.from_selection(
+                self.guide_path, self.guide_audio_idx, self._guide_metadata,
+                self.dubbed_path, self.audio_info.get("index", 0), self._dubbed_metadata,
+                self._auxiliary_selection)
+        self._auxiliary_status = "aux_available" if self._auxiliary_reference else "aux_unavailable"
+        self._display_auxiliary_audio()
+
+    def _display_auxiliary_audio(self):
+        control = getattr(self.view, "auxiliary_audio", None)
+        if control is not None:
+            streams = self._dubbed_metadata[3] if self._dubbed_metadata else ()
+            control.set_state(self._auxiliary_enabled, streams, self.audio_info.get("index", 0),
+                              self._auxiliary_selection, self._auxiliary_status, self._auxiliary_language())
+
+    def _auxiliary_language(self):
+        if self._guide_metadata:
+            return audio_track_language(self._guide_metadata[3][self.guide_audio_idx])
+        return None
+
+    def _change_auxiliary_audio(self, _):
+        if (self._main_metadata_worker is not None or self._segmented_metadata_worker is not None
+                or not self.view.btn_cancel.isHidden()):
+            self._display_auxiliary_audio()
+            return
+        control = self.view.auxiliary_audio
+        enabled, selection = control.checkbox.isChecked(), control.choice.currentData()
+        if (enabled, selection) == (self._auxiliary_enabled, self._auxiliary_selection):
+            return
+        self._auxiliary_enabled, self._auxiliary_selection = enabled, selection
+        self._refresh_auxiliary_audio()
+        self._limpar_audio_temp()
+        self._limpar_sync_audio_temp()
+        self._resetar_estado_processo()
+        self.analysis_result = {}
+        self._analyze_hidden_after_click = False
+        self._temporal_hidden_after_click = False
+        self._segmented_hidden_after_click = False
+        self.check_ready()
+
+    def _auxiliary_report(self, status, detail):
+        if self._auxiliary_reference is not None and status and getattr(self.view, "auxiliary_audio", None) is not None:
+            self._auxiliary_status = status
+            self.view.auxiliary_audio.set_status(status)
+        self.view.log_technical_message(detail)
+
+    def _subtitle_sources(self):
+        return SubtitleSources(
+            SubtitleSource.from_media(self.guide_path, getattr(self, "guide_subtitle_tracks", ()),
+                                      getattr(self, "_guide_metadata", None), discover=True),
+            SubtitleSource.from_media(self.dubbed_path, getattr(self, "subtitle_tracks", ()),
+                                      getattr(self, "_dubbed_metadata", None)))
 
     def _atualizar_card_guia(self) -> None:
         info = getattr(self, "_guide_info", None)
         if not info:
             return
-        self.view.card_guide.update_info(
-            f"<b>{info['nome']}</b><br>{tr('card_duracao').format(v=format_time(info['dur']))}<br>"
-            f"{tr('card_fps').format(v=info['fps'] or 'N/A')}",
-            info['nome'],
-        )
+        has_video = self.guide_has_video
+        card = self.view.card_guide
+        card.set_icon_name("film" if has_video else "audio-waveform")
+        duration = format_time(info['dur']) if info['dur'] > 0 else tr('card_duration_unavailable')
+        details = f"<b>{info['nome']}</b><br>{tr('card_duracao').format(v=duration)}"
+        if has_video:
+            details += f"<br>{tr('card_fps').format(v=info['fps'] or 'N/A')}"
+        if (tracks := getattr(self, "guide_subtitle_tracks", ())):
+            details += f"<br>✔ {tr('reference_subtitle_count').format(count=len(tracks))}"
+        card.update_info(details, info['nome'])
 
     def _atualizar_card_dublado(self) -> None:
         info = getattr(self, "_dubbed_info", None)
@@ -1463,17 +1828,44 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             return
         subtitle_count = len(self.subtitle_tracks)
         subtitle_line = f"<br>✔ Legendas: {subtitle_count}" if subtitle_count else ""
+        duration = format_time(info['dur']) if info['dur'] > 0 else tr('card_duration_unavailable')
         self.view.card_dubbed.update_info(
-            f"<b>{info['nome']}</b><br>{tr('card_duracao').format(v=format_time(info['dur']))}"
+            f"<b>{info['nome']}</b><br>{tr('card_duracao').format(v=duration)}"
             f"{subtitle_line}",
             info['nome'],
         )
 
-    def handle_guide_dropped(self, path: str):
-        if not self._validar_arquivo_midia(path, "GUIA"):
-            return
+    def _install_analysis_project_media(self, media):
+        self._cancel_segmented_metadata()
+        self._cancel_main_media_metadata()
+        if self._segmented_panel is not None:
+            self._segmented_panel.close()
+        self._close_temporal_point_selection()
+        for key, value in media.items():
+            setattr(self, key, value)
+        self._refresh_auxiliary_audio()
+        self._resetar_estado_processo()
+        self.analysis_result = {}
+        self._guide_info = {"nome": os.path.basename(self.guide_path), "dur": self.guide_dur,
+                            "fps": self.guide_fps, "faixa": self.guide_audio_idx}
+        self._dubbed_info = {"nome": os.path.basename(self.dubbed_path), "dur": self.dubbed_dur}
+        self._iniciar_grupo_log_atual()
+        self._atualizar_card_guia()
+        self._atualizar_card_dublado()
+        self._analyze_hidden_after_click = False
+        self._temporal_hidden_after_click = False
+        self._segmented_hidden_after_click = False
+        self.check_ready()
+
+    def handle_guide_files_dropped(self, paths: list[str]):
+        self._handle_media_and_subtitles(paths, reference=True)
+
+    def handle_guide_dropped(self, path: str, subtitles=()):
+        self._start_main_media_metadata(path, "GUIA", subtitles)
+
+    def _apply_guide_metadata(self, path, metadata, subtitles=()):
         try:
-            dur, fps, data, streams = get_file_info(path)
+            dur, fps, data, streams = metadata
             self._resetar_estado_processo()
             self.analysis_result = {}
             self.guide_path, self.guide_dur, self.guide_fps = path, dur, fps or 0.0
@@ -1485,6 +1877,9 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
                 if dialog.exec():
                     selected_idx = dialog.get_selected_index()
             self.guide_audio_idx = selected_idx
+            self._guide_metadata = metadata
+            self.guide_subtitle_tracks = SubtitleManager.create_tracks(subtitles)
+            self._refresh_auxiliary_audio()
             self._guide_info = {
                 "nome": os.path.basename(path),
                 "dur": dur,
@@ -1516,12 +1911,18 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.guide_fps = 0.0
         self.guide_audio_idx = 0
         self.guide_has_video = False
+        self._guide_metadata = None
+        self.guide_subtitle_tracks = []
+        self._refresh_auxiliary_audio()
         self._guide_info = None
         self.view.card_guide.reset()
         self.check_ready()
 
     def handle_dubbed_files_dropped(self, paths: list[str]):
-        """Recebe uma mídia de dublagem e, opcionalmente, legendas externas."""
+        self._handle_media_and_subtitles(paths, reference=False)
+
+    def _handle_media_and_subtitles(self, paths, *, reference):
+        """Recebe uma mídia e, opcionalmente, legendas externas do mesmo card."""
         subtitle_paths = [path for path in paths if is_subtitle_path(path)]
         media_paths = [path for path in paths if path not in subtitle_paths]
         missing_subtitles = [path for path in subtitle_paths if not os.path.isfile(path)]
@@ -1538,49 +1939,76 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             self._mostrar_mensagem("aviso", tr("popup_aviso"), str(exc))
             return
         if not media_paths and subtitle_paths:
-            if not self.dubbed_path:
+            media = self.guide_path if reference else self.dubbed_path
+            role = "GUIA" if reference else "DUBLAGEM"
+            pending = self._main_metadata_pending.get(role)
+            worker = self._main_metadata_worker
+            if pending:
+                path, _, tracks = pending
+                self._main_metadata_pending[role] = path, role, (*tracks, *subtitle_paths)
+                return
+            if worker is not None and worker.role == role:
+                worker.subtitles = (*worker.subtitles, *subtitle_paths)
+                return
+            if not media:
                 self._mostrar_mensagem(
                     "aviso",
                     tr("popup_aviso"),
-                    tr("subtitle_load_dubbing_first"),
+                    tr("subtitle_load_reference_first" if reference else "subtitle_load_dubbing_first"),
                 )
                 return
+            tracks = self.guide_subtitle_tracks if reference else self.subtitle_tracks
             existing_paths = {
                 os.path.normcase(os.path.abspath(track.path))
-                for track in self.subtitle_tracks
+                for track in tracks
             }
             new_tracks = [
                 track for track in SubtitleManager.create_tracks(subtitle_paths)
                 if os.path.normcase(os.path.abspath(track.path)) not in existing_paths
             ]
-            self.subtitle_tracks.extend(new_tracks)
-            self._atualizar_card_dublado()
+            tracks.extend(new_tracks)
+            if reference:
+                self._atualizar_card_guia()
+            else:
+                self._atualizar_card_dublado()
             if new_tracks:
-                self.view.log_message(tr("subtitle_log_added").format(value0=len(new_tracks)))
+                key = "subtitle_log_added_reference" if reference else "subtitle_log_added"
+                self.view.log_message(tr(key).format(value0=len(new_tracks)))
             return
         if len(media_paths) != 1:
             self._mostrar_mensagem(
                 "aviso",
                 tr("popup_aviso"),
-                tr("dubbed_file_selection"),
+                tr("reference_file_selection" if reference else "dubbed_file_selection"),
             )
             return
-        self.handle_dubbed_dropped(media_paths[0], subtitle_paths)
+        if reference:
+            self.handle_guide_dropped(media_paths[0], subtitle_paths)
+        else:
+            self.handle_dubbed_dropped(media_paths[0], subtitle_paths)
 
     def handle_dubbed_dropped(self, path: str, subtitle_paths: list[str] | None = None):
-        if not self._validar_arquivo_midia(path, "DUBLAGEM"):
-            return
+        self._start_main_media_metadata(path, "DUBLAGEM", subtitle_paths)
+
+    def _apply_dubbed_metadata(self, path, metadata, subtitle_paths=()):
         try:
-            dur, fps, data, streams = get_file_info(path)
+            dur, fps, data, streams = metadata
             self._resetar_estado_processo()
             self.analysis_result = {}
             self.subtitle_tracks = SubtitleManager.create_tracks(subtitle_paths or [])
             self.dubbed_path, self.dubbed_dur = path, dur
             selected_idx = 0
+            selection = -2 if len(streams) == 2 else None if len(streams) > 2 else -1
             if len(streams) > 1:
-                dialog = TrackSelectionDialog(streams, self.view)
+                options = ({"choose_auxiliary": True, "auxiliary_language": self._auxiliary_language()}
+                           if self._auxiliary_enabled and len(streams) > 2 else {})
+                dialog = TrackSelectionDialog(streams, self.view, **options)
                 if dialog.exec():
                     selected_idx = dialog.get_selected_index()
+                    if options:
+                        selection = dialog.get_auxiliary_index()
+                elif options:
+                    selection = -1
             stream = streams[selected_idx]
             self.audio_info = {
                 **stream,
@@ -1590,6 +2018,9 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
                 'channels': stream.get('channels', 2),
                 'bitrate': normalize_audio_props(stream).get('bit_rate')
             }
+            self._dubbed_metadata = metadata
+            self._auxiliary_selection = selection
+            self._refresh_auxiliary_audio()
             self._dubbed_info = {
                 "nome": os.path.basename(path),
                 "dur": dur,
@@ -1617,6 +2048,9 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self.dubbed_path = None
         self.dubbed_dur = 0
         self.audio_info = {}
+        self._dubbed_metadata = None
+        self._auxiliary_selection = -1
+        self._refresh_auxiliary_audio()
         self.subtitle_tracks = []
         self._pending_audio_subtitle_request = None
         self._dubbed_info = None
@@ -1666,16 +2100,15 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             f"{os.path.splitext(os.path.basename(self.guide_path))[0]}_sync.mkv",
             create=False,
         ))
-        head = (
-            f'ffmpeg -y -fflags +genpts -v warning -progress pipe:1 -nostats '
-            f'-i "{self.guide_path}" -itsoffset {delay:.3f} -i "{audio_source}"'
-            if delay >= 0
-            else
-            f'ffmpeg -y -fflags +genpts -v warning -progress pipe:1 -nostats '
-            f'-itsoffset {abs(delay):.3f} -i "{self.guide_path}" -i "{audio_source}"'
-        )
+        analysis = getattr(self, "analysis_result", None) or {}
+        if delay < 0 or getattr(self, "_auxiliary_reference", None) is not None or analysis.get("subtitle_alignment"):
+            idx = self.audio_info.get("index", 0) if audio_source == self.dubbed_path else 0
+            return subprocess.list2cmdline(build_ffmpeg_mux_command(
+                self.guide_path, audio_source, out_name, delay, idx))
         return (
-            f'{head} -map 0:v:0 -map 1:a:0 -map 0:a? -map 0:s? -map 0:t? '
+            f'ffmpeg -y -fflags +genpts -v warning -progress pipe:1 -nostats '
+            f'-i "{self.guide_path}" -itsoffset {delay:.3f} -i "{audio_source}" '
+            f'-map 0:v:0 -map 1:a:0 -map 0:a? -map 0:s? -map 0:t? '
             f'-map_chapters 0 -map_metadata 0 -c copy '
             f'-metadata:s:a:0 title="DublaSync" -metadata:s:a:0 language=por '
             f'-disposition:a:0 default "{out_name}"'
@@ -1703,10 +2136,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
                 f'"{option}"' if any(char in option for char in " ()") else option
                 for option in encoder_opts + output_params(self.audio_info)
             )
-            if filter_type == "rubberband":
-                cli += f' -filter:a "rubberband=tempo={tempo_str}:channels=together" "{out_name}"'
-            else:
-                cli += f' -filter:a "atempo={tempo_str}" "{out_name}"'
+            cli += f' -filter:a "{self._build_speed_filter(filter_type, tempo_str)}" "{out_name}"'
             if self.analysis_result and getattr(self, 'guide_has_video', False):
                 cli += "\n\n"
                 if not self._precisa_correcao_velocidade():
@@ -1781,7 +2211,11 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             self.btn_segmented.setText(tr_trechos("segmentada_btn"))
             self.btn_segmented.setToolTip(tr_trechos("segmentada_info"))
         self.view._schedule_sync_action_labels()
-        if getattr(self, '_last_completed_type', None) and getattr(self, '_last_completed_time', None):
+        if getattr(self, '_last_completed_type', None) == "temporal_inconclusive":
+            self.view.progress_lbl.setText(tr("analysis_inconclusive_title"))
+        elif getattr(self, '_last_completed_type', None) == "temporal_incomplete":
+            self.view.progress_lbl.setText(tr("temporal_incomplete_title"))
+        elif getattr(self, '_last_completed_type', None) and getattr(self, '_last_completed_time', None):
             self.view.progress_lbl.setText(
                 tr("status_concluido_tempo").format(tempo=self._last_completed_time)
             )
@@ -1809,6 +2243,8 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         )
 
     def _cancel_all_workers(self):
+        self._cancel_segmented_metadata()
+        self._cancel_main_media_metadata()
         for attr in [
             'worker',
             '_worker2',
@@ -1823,6 +2259,50 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
                 w.cancel()
                 self._retire_worker(attr, w)
 
+    def prepare_close(self) -> bool:
+        """Mantém o loop do Qt ativo até os trabalhos cancelados liberarem os recursos."""
+        if not self._closing_main:
+            self._closing_main = True
+            self._cancel_segmented_metadata()
+            self._cancel_main_media_metadata()
+            self.batch_sync_controller.cancel()
+            self.extraction_controller.cancel_for_shutdown()
+            installer = getattr(self, "ffmpeg_installer", None)
+            if installer and installer.isRunning():
+                installer.cancel()
+
+        panel = self._segmented_panel
+        reviews = (self._temporal_point_dialog, panel._unified_window if panel else None)
+        # Uma revisão independente continua aberta quando só a janela principal fecha.
+        if not self._closing_application and not any(review and review.isVisible() for review in reviews):
+            self._closing_application = True
+            self._operation_generation += 1
+            self._normal_analysis_after_segmented = False
+            self._cancel_all_workers()
+            if panel is not None:
+                panel.close()
+
+        tools = (getattr(self, name, None) for name in ("ffmpeg_installer", "ffmpeg_verifier"))
+        pending = (self._main_metadata_retiring or self.batch_sync_controller.shutdown_pending()
+                   or self.extraction_controller.shutdown_pending() or any(worker and worker.isRunning() for worker in tools)
+                   or (self._closing_application and retiring_workers_pending()))
+        if pending:
+            if not self._main_close_timer.isActive():
+                self._main_close_timer.start()
+                self._main_close_was_enabled = self.view.isEnabled()
+                self.view.setEnabled(False)
+            return False
+
+        if self._main_close_timer.isActive():
+            self._main_close_timer.stop()
+            self.view.setEnabled(self._main_close_was_enabled)
+        if self._closing_application:
+            self._cleanup_generated_mux_subtitles()
+            self._limpar_audio_temp()
+            self._limpar_sync_audio_temp()
+        self._closing_application = self._closing_main = False
+        return True
+
     def _retire_worker(self, attr: str, worker=None) -> None:
         """Mantém o QThread vivo até a execução terminar de fato."""
 
@@ -1834,6 +2314,7 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         retire_worker(worker, retained_workers=self._retiring_workers, poll_interval_ms=100)
 
     def cancel_operation(self):
+        preserve_audio_only = self._preserve_audio_only_on_cancel
         self._resetar_estado_processo()
         self._speed_correction_state = None
         self._pending_audio_subtitle_request = None
@@ -1843,9 +2324,11 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
         self._limpar_sync_audio_temp()
         self._console_line("warn", tr("op_cancelada_usuario"))
         self._console_end()
-        self.reset_ui(require_new_analysis=True)
+        self.reset_ui(require_new_analysis=not preserve_audio_only)
 
     def operation_error(self, err: str):
+        preserve_audio_only = self._preserve_audio_only_on_cancel
+        disk_full = is_export_disk_full_notice(err)
         if getattr(self, "_temporal_video_mux_active", False):
             self._temporal_video_mux_active = False
             self._temporal_video_output = None
@@ -1872,12 +2355,12 @@ class MainController(AnalysisMixin, AudioSyncMixin, TemporalSyncMixin, QObject):
             if self._is_ffmpeg_missing(err):
                 self.open_ffmpeg_installer()
             else:
-                self._mostrar_mensagem("erro", tr("popup_erro"), err)
-            status = tr("falha_operacao")
+                self._mostrar_mensagem("erro", tr("export_disk_full_title" if disk_full else "popup_erro"), err)
+            status = err.splitlines()[0] if disk_full else tr("falha_operacao")
         self._console_end()
         self.reset_ui(
             status_text=status,
-            require_new_analysis=self._eh_cancelamento(err),
+            require_new_analysis=self._eh_cancelamento(err) and not preserve_audio_only,
         )
 
     def reset_ui(

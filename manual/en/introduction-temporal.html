@@ -1,0 +1,16 @@
+<h1>Temporal Analysis</h1>
+<p><img src="help-image:temporal-chart" width="870" alt="Temporal Analysis synchronization graph"></p>
+<p class="figure-caption">The graph points show how measured delay changes along the reference.</p>
+
+<p>Temporal Analysis compares audio samples throughout the media. It measures the offset at places where the reference and dub match. These measurements are called anchors. When the difference jumps from one level to another, the analysis can flag a transition for review.</p>
+<h2>When to start with Temporal Analysis</h2>
+<p>Use this analysis to find where the dub falls out of sync in the audio or video. Open it directly from the Synchronizer with both files loaded, including when the reference contains audio only.</p>
+<h2>Read the first result</h2>
+<ol>
+  <li>Open the <b>Synchronization graph</b> to see how the measurements are distributed over time.</li>
+  <li>If the table contains checkpoints, select one and find the indicated region in the player and waveforms. Listen before and after the point to distinguish a constant delay from a break.</li>
+  <li>If the window reports that no sync breaks were detected, compare several parts of the media. An initial adjustment can still be available with an empty table.</li>
+</ol>
+<p>Open the <b>Event Log</b> in the main window to review confidence, anchors and transitions. If automatic correction is unavailable, use the chart and listen to check the diagnosis. The controls available depend on the result.</p>
+<p><a href="help:getting-started.analysis">Run and review the analysis</a></p>
+<p><a href="help:introduction.segmented">Learn about Segmented Analysis</a></p>

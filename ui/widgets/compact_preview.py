@@ -1,6 +1,6 @@
 """Alterna somente a disposição dos mesmos controles da prévia Qt."""
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -85,26 +85,18 @@ class CompactPreviewLayout(QObject):
         self._complete_option = complete_option
         self._fixed_compact = bool(fixed_compact)
         self.compact_audio_controls = compact_audio_controls
-        self._audio_columns = []
-        self._audio_slider_sizes = []
         if compact_audio_controls is not None:
-            audio_layout = QHBoxLayout(compact_audio_controls)
-            audio_layout.setContentsMargins(0, 0, 0, 0)
-            audio_layout.setSpacing(8)
             compact_audio_controls.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-            for slider in (preview.gain, preview.volume):
-                self._audio_slider_sizes.append((slider.minimumSize(), slider.maximumSize(),
-                                                 slider.sizePolicy(), slider.orientation()))
-                column = QVBoxLayout()
-                column.setContentsMargins(0, 0, 0, 0)
-                column.setSpacing(4)
-                audio_layout.addLayout(column)
-                self._audio_columns.append(column)
+            self._volume_orientation = preview.volume.orientation()
+            dual = preview.dual_waveform
+            for widget in (compact_audio_controls, dual.plot_panel, dual.splitter,
+                           dual.gain_icon, *dual.gain_sliders):
+                widget.installEventFilter(self)
             wave_layout = preview.wave_panel.layout()
             waveform_panel = getattr(preview, "wave_tracks_panel", preview.waveform)
             wave_layout.removeWidget(waveform_panel)
             row = QHBoxLayout()
-            row.setContentsMargins(0, 0, preview.CONTENT_MARGIN, 0)
+            row.setContentsMargins(0, 0, preview.CONTENT_MARGIN, 6)
             row.setSpacing(6)
             row.addWidget(waveform_panel, 1)
             row.addWidget(compact_audio_controls)
@@ -117,7 +109,6 @@ class CompactPreviewLayout(QObject):
             self.checkbox.hide()
             self.checkbox.setEnabled(False)
         self.checkbox.toggled.connect(self._toggle_mode)
-        self._transport = _snapshot(preview._transport_layout)
         self._wave_controls = _snapshot(preview._wave_controls_layout)
         self._controls = _snapshot(preview.control_panel.layout())
         self._source_texts = tuple(preview.audio_source.itemText(index)
@@ -171,44 +162,28 @@ class CompactPreviewLayout(QObject):
         self.enabled = enabled
         # Não há cópias dos controles: valores, sinais e foco continuam nos
         # mesmos objetos, independentemente do painel que os apresenta.
-        _clear(preview._transport_layout)
         _clear(preview._wave_controls_layout)
         _clear(preview.control_panel.layout())
         if enabled:
             preview.audio_source.setItemText(0, _t("audio_original_compact"))
             preview.audio_source.setItemText(1, _t("audio_dubbed_compact"))
-            transport = preview._transport_layout
-            transport.addStretch()
-            for widget in (preview.btn_play, preview.btn_previous, preview.btn_next,
-                           preview.btn_loop, preview.btn_zoom_in, preview.btn_zoom_out,
-                           preview.jump_buttons[-5], preview.jump_buttons[-1],
-                           preview.jump_buttons[1], preview.jump_buttons[5],
-                           preview.btn_fullscreen):
-                transport.addWidget(widget)
-                widget.show()
-            transport.addStretch()
+            if not preview._embedded:
+                transport = preview._transport_layout
+                transport.insertWidget(transport.count() - 1, preview.btn_fullscreen)
+                preview.btn_fullscreen.show()
             preview.wave_footer.hide()
             if self.compact_audio_controls is not None:
-                for column, icon, slider in zip(self._audio_columns,
-                                               (preview.gain_label, preview._volume_label),
-                                               (preview.gain, preview.volume)):
-                    slider.setOrientation(Qt.Orientation.Vertical)
-                    slider.setFixedWidth(24)
-                    slider.setMinimumHeight(32)
-                    slider.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-                    column.addWidget(slider, 1, Qt.AlignmentFlag.AlignHCenter)
-                    column.addWidget(icon, 0, Qt.AlignmentFlag.AlignHCenter)
-                    slider.show()
-                    icon.show()
+                volume = preview.volume
+                volume.setOrientation(Qt.Orientation.Vertical)
+                volume.setParent(self.compact_audio_controls)
+                preview._volume_label.setParent(self.compact_audio_controls)
+                self._align_compact_volume()
+                volume.show()
+                preview._volume_label.show()
                 self.compact_audio_controls.show()
             else:
-                for row, widgets in enumerate((
-                    (preview._volume_label,),
-                    (preview.gain_label, preview.gain),
-                )):
-                    for column, widget in enumerate(widgets):
-                        self.settings_grid.addWidget(widget, row, column)
-                        widget.show()
+                self.settings_grid.addWidget(preview._volume_label, 0, 0)
+                preview._volume_label.show()
                 volume_row = QHBoxLayout()
                 volume_row.setContentsMargins(0, 0, 0, 0)
                 volume_row.setSpacing(preview._wave_controls_layout.spacing())
@@ -217,19 +192,14 @@ class CompactPreviewLayout(QObject):
                 self.settings_grid.addLayout(volume_row, 0, 1)
                 preview.volume.show()
             controls = preview.control_panel.layout()
-            controls.addLayout(preview._time_row_layout)
-            preview._time_row_layout.insertWidget(
-                preview._time_row_layout.indexOf(preview.selection_mode) + 1, preview.audio_source)
-            if preview._embedded:
-                preview._time_row_layout.removeWidget(preview.btn_use)
-                preview._time_row_layout.insertWidget(
-                    preview._time_row_layout.indexOf(preview.audio_source) + 1, preview.btn_use)
-                preview._time_row_layout.addWidget(preview.show_waveform)
-            else:
-                preview._time_row_layout.insertWidget(
-                    preview._time_row_layout.indexOf(preview.audio_source) + 1, preview.show_waveform)
-            preview.audio_source.show()
-            preview.show_waveform.show()
+            if not preview._embedded:
+                time_row = preview._time_row_layout
+                controls.addLayout(time_row)
+                index = time_row.indexOf(preview.selection_mode) + 1
+                time_row.insertWidget(index, preview.audio_source)
+                time_row.insertWidget(index + 1, preview.show_waveform)
+                preview.audio_source.show()
+                preview.show_waveform.show()
             if self.compact_audio_controls is None:
                 controls.addWidget(self.settings.body)
                 self.settings.body.show()
@@ -247,20 +217,11 @@ class CompactPreviewLayout(QObject):
             self.settings.body.hide()
             if self.compact_audio_controls is not None:
                 self.compact_audio_controls.hide()
-                for column, slider, sizes in zip(self._audio_columns,
-                                               (preview.gain, preview.volume),
-                                               self._audio_slider_sizes):
-                    _clear(column)
-                    minimum, maximum, policy, orientation = sizes
-                    slider.setMinimumSize(minimum)
-                    slider.setMaximumSize(maximum)
-                    slider.setSizePolicy(policy)
-                    slider.setOrientation(orientation)
-            preview._time_row_layout.removeWidget(preview.audio_source)
-            preview._time_row_layout.removeWidget(preview.show_waveform)
-            if preview._embedded:
-                preview._time_row_layout.removeWidget(preview.btn_use)
-                preview._time_row_layout.addWidget(preview.btn_use)
+                preview.volume.setOrientation(self._volume_orientation)
+            if not preview._embedded:
+                preview._time_row_layout.removeWidget(preview.audio_source)
+                preview._time_row_layout.removeWidget(preview.show_waveform)
+                preview._transport_layout.removeWidget(preview.btn_fullscreen)
             # Desanexa as caixas antes de devolvê-las ao layout completo.
             _clear(self.source_header.layout())
             self.source_header.layout().addStretch()
@@ -268,7 +229,6 @@ class CompactPreviewLayout(QObject):
             _clear(self.settings_grid)
             for index, text in enumerate(self._source_texts):
                 preview.audio_source.setItemText(index, text)
-            _restore(preview._transport_layout, self._transport)
             _restore(preview._wave_controls_layout, self._wave_controls)
             _restore(preview.control_panel.layout(), self._controls)
             if not preview._embedded:
@@ -284,6 +244,27 @@ class CompactPreviewLayout(QObject):
             preview._settings.setValue(self.SETTING, enabled)
         self.modeChanged.emit(enabled)
         self._refresh_size()
+
+    def eventFilter(self, watched, event):
+        if self.enabled and event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Show):
+            self._align_compact_volume()
+        return super().eventFilter(watched, event)
+
+    def _align_compact_volume(self):
+        column = self.compact_audio_controls
+        volume, icon = self.preview.volume, self.preview._volume_label
+        if volume.parentWidget() is not column:
+            return
+        dual = self.preview.dual_waveform
+        upper, lower = dual.gain_sliders
+        width = upper.width()
+        column.setFixedWidth(width)
+        origin = column.mapToGlobal(QPoint()).y()
+        top = upper.mapToGlobal(QPoint()).y() - origin
+        bottom = lower.mapToGlobal(QPoint(0, lower.height())).y() - origin
+        volume.setGeometry(0, top, width, max(0, bottom - top))
+        icon_top = dual.gain_icon.mapToGlobal(QPoint()).y() - origin
+        icon.move((width - icon.width()) // 2, icon_top)
 
     def _refresh_size(self):
         self.preview._update_minimum_size()

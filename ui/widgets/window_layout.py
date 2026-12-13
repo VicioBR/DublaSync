@@ -1,34 +1,87 @@
-"""Rolagem dos controles e limites de tamanho para janelas lado a lado."""
+"""Rolagem dos controles, abertura centralizada e limites de tamanho das janelas."""
 
 import os
 import weakref
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QRect, QSize, QTimer, Qt
+from PySide6.QtGui import QWindow, QScreen
 from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 from ui.widgets.activity_scroll_area import install_horizontal_activity_scrollbar
+from utils.app_identity import analysis_window_title
+
+
+def _valid_window_handle(window):
+    handle = window.windowHandle()
+    return handle if isinstance(handle, QWindow) and isValid(handle) else None
+
+
+def _apply_native_analysis_title(window, handle):
+    """Mantém a ordem do título no Windows sem trocar a identidade global do Qt."""
+    title = window.property("analysisMediaTitle")
+    if not title or QApplication.platformName() != "windows":
+        return
+    import ctypes
+
+    set_text = ctypes.WinDLL("user32", use_last_error=True).SetWindowTextW
+    set_text.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    set_text.restype = ctypes.c_int
+    set_text(handle, title)
+
+
+def set_analysis_window_title(window, label, reference_path=None):
+    """Atualiza o título Qt e, se existente, a barra nativa da análise."""
+    title = analysis_window_title(label, reference_path)
+    window.setProperty("analysisMediaTitle", title if title != label else "")
+    window.setWindowTitle(title)
+    # QPA acrescenta applicationDisplayName no fim. Não alteramos esse nome
+    # global nem forçamos a criação de HWND para uma janela ainda oculta.
+    if (QApplication.platformName() == "windows" and window.isWindow()
+            and window.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
+            and _valid_window_handle(window) is not None):
+        _apply_native_analysis_title(window, int(window.winId()))
+
+
+def analysis_reference_window(window):
+    """Recupera a janela de referência sem exigir parentesco visual Qt."""
+    reference = getattr(window, "_analysis_reference", None)
+    parent = reference() if reference is not None else window.parentWidget()
+    return parent.window() if parent is not None and isValid(parent) else None
 
 
 def configure_analysis_window(window):
-    """Permite alternar entre a análise e a janela principal nos três sistemas."""
+    """Cria uma janela independente e conserva a referência lógica ao host."""
     # A inversão do enum PySide pode apagar bits altos, como o botão Fechar.
     flags = window.windowFlags().value
     flags &= ~Qt.WindowType.WindowType_Mask.value
     flags &= ~Qt.WindowType.WindowStaysOnTopHint.value
     flags |= (Qt.WindowType.Window.value | Qt.WindowType.WindowCloseButtonHint.value
               | Qt.WindowType.WindowSystemMenuHint.value)
-    window.setWindowFlags(Qt.WindowType(flags))
+    parent = window.parentWidget()
+    if parent is not None:
+        # Um QWidget pai permite ao Qt reconstruir o owner nativo na restauração,
+        # mesmo se o HWND tiver sido desvinculado na exibição anterior.
+        # Desvincula antes de criar/exibir a janela; não altera diálogos embutidos.
+        window._analysis_reference = weakref.ref(parent)
+        window.setParent(None, Qt.WindowType(flags))
+        # Fechar a principal apenas a oculta; sua destruição efetiva ainda
+        # encerra a vida útil da análise, como no parentesco anterior.
+        parent.destroyed.connect(window.deleteLater)
+    else:
+        window.setWindowFlags(Qt.WindowType(flags))
     window.setWindowModality(Qt.WindowModality.NonModal)
+    # A análise visível/minimizada conta como janela principal independente.
+    window.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
 
 
 def ensure_analysis_taskbar_entry(window):
     """Libera a ordem das janelas e preserva a entrada na barra do Windows."""
     if not window.isWindow():
         return
-    # O pai QWidget continua disponível para callbacks e para o ciclo de vida.
-    # Apenas o vínculo entre as janelas nativas é removido em cada exibição.
-    handle = window.windowHandle()
+    # A referência lógica não é um pai QWidget. Mantém também a proteção
+    # nativa para a entrada própria na barra de tarefas.
+    handle = _valid_window_handle(window)
     if handle is not None:
         handle.setTransientParent(None)
     if QApplication.platformName() != "windows":
@@ -53,9 +106,10 @@ def ensure_analysis_taskbar_entry(window):
     # O Qt pode manter o owner do Windows mesmo após limpar transientParent.
     set_owner(handle, gwlp_hwndparent, 0)
     style = get_style(handle, gwl_exstyle)
-    # Preserva o pai Qt e permite minimizar a análise pelo grupo do aplicativo.
+    # Permite minimizar a análise pelo grupo do aplicativo.
     if not style & ws_ex_appwindow:
         set_style(handle, gwl_exstyle, style | ws_ex_appwindow)
+    _apply_native_analysis_title(window, handle)
 
 
 class HorizontalControlsScrollArea(QScrollArea):
@@ -213,6 +267,11 @@ class AnalysisHorizontalScrollArea(QScrollArea):
 
 def unify_analysis_horizontal_scroll(dialog):
     layout = dialog.layout()
+    # O conteúdo já tem suas próprias margens e a área rolável reserva a
+    # largura da barra vertical. Não adicionar outra faixa vazia à direita.
+    margins = layout.contentsMargins()
+    margins.setRight(0)
+    layout.setContentsMargins(margins)
     index = layout.indexOf(dialog.workspace_scroll)
     layout.removeWidget(dialog.workspace_scroll)
     layout.removeWidget(dialog.footer_scroll)
@@ -269,11 +328,6 @@ class _NativeWindowMoveFilter(QAbstractNativeEventFilter):
                 support._pending_native_operation = None
                 support._timer.stop()
             else:
-                if (support._native_operation == "resize" and support._tiled_frame is not None
-                        and support.window.size() != support._tiled_client_size):
-                    # Encerra o encaixe antes do timer: um clique imediato no
-                    # título não pode descartar o redimensionamento manual.
-                    support._tiled_frame = None
                 support._queue_update()
         elif reference is not None:
             self.windows.pop(msg.hWnd, None)
@@ -281,7 +335,7 @@ class _NativeWindowMoveFilter(QAbstractNativeEventFilter):
 
 
 class _HalfScreenResizeSupport(QObject):
-    """Preserva o encaixe e limita o tamanho sem impedir o movimento livre."""
+    """Limita o tamanho sem impedir o movimento livre da janela."""
 
     def __init__(self, window, preferred_size):
         super().__init__(window)
@@ -291,33 +345,13 @@ class _HalfScreenResizeSupport(QObject):
         self._handle = None
         self._frame_width = 16 if os.name == "nt" else 0
         self._frame_height = 40 if os.name == "nt" else 0
-        self._main_support = self
-        parent = window.parentWidget()
-        while parent is not None:
-            support = getattr(parent, "_half_screen_resize_support", None)
-            if support is not None:
-                self._main_support = support._main_support
-                break
-            parent = parent.parentWidget()
-        self._analysis_windows = []
-        self._active_analysis = None
-        self._minimized_analysis = None
-        self._main_on_left = True
-        self._restoring_pair = False
-        self._normal_size = QSize(window.size())
-        self._tiled_frame = None
-        self._tiled_client_size = None
         self._adjusting_geometry = False
         self._native_interaction = False
         self._native_operation = None
         self._pending_native_operation = None
         self._nonclient_interaction = False
         self._native_id = None
-        if self._main_support is not self:
-            self._main_support._analysis_windows.append(weakref.ref(self))
-        self._restore_timer = QTimer(self)
-        self._restore_timer.setSingleShot(True)
-        self._restore_timer.timeout.connect(self._restore_side_by_side)
+        self._saved_maximized_size = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._update_geometry)
@@ -329,78 +363,21 @@ class _HalfScreenResizeSupport(QObject):
         support = reference() if reference is not None else None
         return support if support is not None and isValid(support) and isValid(support.window) else None
 
-    def _analysis_for_restore(self):
-        main = self._main_support
-        if self is not main:
-            return self if self.window.isVisible() or self.window.isMinimized() else None
-        references = [main._minimized_analysis, main._active_analysis,
-                      *reversed(main._analysis_windows)]
-        for reference in references:
-            support = self._live_support(reference)
-            if support is not None and (support.window.isVisible() or support.window.isMinimized()):
-                return support
-        return None
-
-    def _remember_pair(self):
-        main = self._main_support
-        analysis = self._analysis_for_restore()
-        if analysis is not None and main._tiled_frame is not None and analysis._tiled_frame is not None:
-            main._minimized_analysis = weakref.ref(analysis)
-            main_rect = main.window.frameGeometry()
-            analysis_rect = analysis.window.frameGeometry()
-            if not main_rect.intersects(analysis_rect):
-                main._main_on_left = main_rect.center().x() <= analysis_rect.center().x()
-
-    @staticmethod
-    def _fit_window(support, target, screen=None):
-        window = support.window
-        # O tamanho normal deve sobreviver ao encaixe que ocupa toda a altura.
-        if support._tiled_frame is None and not (window.isMinimized() or window.isMaximized()
-                                                or window.isFullScreen()):
-            support._normal_size = QSize(window.size())
-        support._tiled_frame = QRect(target)
-        if screen is not None and window.screen() is not screen:
-            window.setScreen(screen)
-        if window.isMinimized() or window.isMaximized() or window.isFullScreen() or not window.isVisible():
-            window.showNormal()
-        support.update_minimum_size()
-        handle = window.windowHandle()
-        margins = handle.frameMargins()
-        window.resize(target.width() - margins.left() - margins.right(),
-                      target.height() - margins.top() - margins.bottom())
-        # Registra também a posição no QWidget, impedindo o posicionamento padrão do QDialog.
-        window.move(target.topLeft())
-        handle.setFramePosition(target.topLeft())
-        support._tiled_client_size = QSize(window.size())
-
-    def _restore_side_by_side(self, opening=False):
-        if (self.window.isMinimized() and not opening) or not self.window.isVisible():
-            return
-        main = self._main_support
-        analysis = self._analysis_for_restore()
-        if analysis is None or main._restoring_pair:
-            return
-        screen = main.window.screen()
-        if screen is None:
-            return
-        available = screen.availableGeometry()
-        left_width = available.width() // 2
-        left = QRect(available.x(), available.y(), left_width, available.height())
-        right = QRect(available.x() + left_width, available.y(),
-                      available.width() - left_width, available.height())
-        main._restoring_pair = True
-        try:
-            self._fit_window(main, left if main._main_on_left else right, screen)
-            analysis_target = right if main._main_on_left else left
-            self._fit_window(analysis, analysis_target, screen)
-            main._active_analysis = weakref.ref(analysis)
-            main._minimized_analysis = None
-        finally:
-            main._restoring_pair = False
-        return analysis_target
-
     def _queue_update(self, *args):
         self._timer.start(0)
+
+    def maximize_saved_layout(self):
+        self._saved_maximized_size = self.window.size()
+        self.window.setWindowState(Qt.WindowState.WindowMaximized)
+
+    def _fit_restored_saved_layout(self):
+        window = self.window
+        if window.isMaximized() or window.isMinimized() or window.isFullScreen():
+            return
+        size, self._saved_maximized_size = self._saved_maximized_size, None
+        screen = window.screen()
+        if size is not None and screen is not None and not screen.availableGeometry().contains(window.frameGeometry()):
+            place_analysis_centered(window, size)
 
     def _update_geometry(self):
         # A movimentação nativa mantém seu próprio retângulo. Redimensionar ou
@@ -417,44 +394,19 @@ class _HalfScreenResizeSupport(QObject):
         window = self.window
         if (not window.isWindow() or not window.isVisible() or window.isMinimized()
                 or window.isMaximized() or window.isFullScreen()
-                or self._main_support._restoring_pair or self._adjusting_geometry):
+                or self._adjusting_geometry):
             return
         frame = window.frameGeometry()
         screen = window.screen()
         if screen is None:
             return
         available = screen.availableGeometry()
-        native_operation = self._native_operation
         self._native_operation = None
-        tiled = self._tiled_frame
-        if tiled is not None and frame == tiled and available.contains(frame):
-            return
-        restore_size = None
-        main = self._main_support
-        # A principal é referência apenas ao sair do encaixe. No modo solto,
-        # clicar ou arrastar pelo título preserva o tamanho manual da análise.
-        if tiled is not None:
-            if (frame.topLeft() != tiled.topLeft()
-                    and (native_operation == "move"
-                         or native_operation is None and window.size() == self._tiled_client_size)):
-                # O Windows pode redimensionar a janela ao soltá-la do encaixe.
-                # No arraste do título, a referência continua sendo o tamanho
-                # normal da principal; pelas bordas, respeita o novo tamanho.
-                restore_size = self._main_support._normal_size
-            self._tiled_frame = None
-        if (restore_size is not None and self is not main and main._tiled_frame is None
-                and not (main.window.isMinimized() or main.window.isMaximized()
-                         or main.window.isFullScreen())):
-            # Usa as dimensões atuais sem depender do timer que registra o
-            # último redimensionamento da janela principal em modo normal.
-            restore_size = main.window.size()
         if not window.property("analysisScrollbars"):
-            if restore_size is None:
-                self._normal_size = QSize(window.size())
             return
         frame_width = max(0, frame.width() - window.width())
         frame_height = max(0, frame.height() - window.height())
-        size = restore_size if restore_size is not None else window.size()
+        size = window.size()
         # Reduz as duas dimensões juntas, preservando a proporção no modo solto.
         scale = min(1., max(1, available.width() - frame_width) / max(1, size.width()),
                     max(1, available.height() - frame_height) / max(1, size.height()))
@@ -467,7 +419,6 @@ class _HalfScreenResizeSupport(QObject):
             # Como na principal, a posição solta pertence ao gerenciador de
             # janelas. Exigir que toda a análise caiba na área útil faz uma
             # janela com altura total voltar ao topo após o arraste do título.
-            self._normal_size = QSize(window.size())
         finally:
             self._adjusting_geometry = False
 
@@ -475,7 +426,7 @@ class _HalfScreenResizeSupport(QObject):
         window = self.window
         if not window.isWindow() or self._native_interaction or self._nonclient_interaction:
             return
-        handle = window.windowHandle()
+        handle = _valid_window_handle(window)
         if handle is not None and QApplication.platformName() == "windows":
             app = QApplication.instance()
             native_filter = getattr(app, "_analysis_window_move_filter", None)
@@ -488,14 +439,16 @@ class _HalfScreenResizeSupport(QObject):
                 self._native_id = native_id
                 native_filter.windows[native_id] = weakref.ref(self)
         if handle is not self._handle:
-            if self._handle is not None:
+            if isinstance(self._handle, QWindow) and isValid(self._handle):
                 self._handle.screenChanged.disconnect(self._queue_update)
             self._handle = handle
             if handle is not None:
                 handle.screenChanged.connect(self._queue_update)
         screen = window.screen()
+        if not isinstance(screen, QScreen) or not isValid(screen):
+            screen = None
         if screen is not self._screen:
-            if self._screen is not None:
+            if isinstance(self._screen, QScreen) and isValid(self._screen):
                 self._screen.availableGeometryChanged.disconnect(self._queue_update)
             self._screen = screen
             if screen is not None:
@@ -507,13 +460,19 @@ class _HalfScreenResizeSupport(QObject):
         self._frame_width = max(self._frame_width, frame.width() - window.width())
         self._frame_height = max(self._frame_height, frame.height() - window.height())
         width = max(1, min(self.preferred_size.width(), available.width() // 2 - self._frame_width))
-        height = max(1, min(self.preferred_size.height(), available.height() - self._frame_height))
+        height_limit = (analysis_opening_frame(available).height()
+                        if window.property("analysisScrollbars") else available.height())
+        height = max(1, min(self.preferred_size.height(), height_limit - self._frame_height))
         minimum = QSize(width, height)
         if window.minimumSize() != minimum:
             window.setMinimumSize(minimum)
 
     def eventFilter(self, watched, event):
-        main = self._main_support
+        if (event.type() == QEvent.Type.WindowStateChange and self._saved_maximized_size is not None
+                and not (self.window.windowState() & (Qt.WindowState.WindowMaximized
+                         | Qt.WindowState.WindowMinimized | Qt.WindowState.WindowFullScreen))):
+            # No Windows, o tamanho restaurado pode chegar após a mudança de estado.
+            QTimer.singleShot(0, self, self._fit_restored_saved_layout)
         if (event.type() == QEvent.Type.NonClientAreaMouseButtonPress
                 and event.button() == Qt.MouseButton.LeftButton):
             self._nonclient_interaction = True
@@ -522,21 +481,10 @@ class _HalfScreenResizeSupport(QObject):
             self._nonclient_interaction = False
             if not self._native_interaction:
                 self._queue_update()
-        if event.type() in (QEvent.Type.Show, QEvent.Type.WindowActivate) and self is not main:
-            main._active_analysis = weakref.ref(self)
-        if event.type() == QEvent.Type.WindowStateChange and not main._restoring_pair:
-            if self.window.isMinimized():
-                self._remember_pair()
-            elif event.oldState() & Qt.WindowState.WindowMinimized:
-                analysis = self._analysis_for_restore()
-                if (main._tiled_frame is not None and analysis is not None
-                        and analysis._tiled_frame is not None):
-                    self._restore_timer.start(0)
         if event.type() in (QEvent.Type.Show, QEvent.Type.WinIdChange,
                             QEvent.Type.ScreenChangeInternal, QEvent.Type.WindowStateChange,
                             QEvent.Type.Move, QEvent.Type.Resize):
-            if (not self._adjusting_geometry and not main._restoring_pair
-                    and not self._native_interaction):
+            if not self._adjusting_geometry and not self._native_interaction:
                 # Também nos demais sistemas, aguarda o movimento se estabilizar
                 # antes de fazer o ajuste final de tamanho e posição.
                 self._timer.start(150 if event.type() in (QEvent.Type.Move, QEvent.Type.Resize) else 0)
@@ -551,26 +499,50 @@ def install_half_screen_resize(window, preferred_width=700, preferred_height=400
     return support
 
 
-def place_analysis_side_by_side(window):
-    """Abre a principal à esquerda e a análise à direita, na mesma tela."""
-    parent = window.parentWidget()
-    if not window.isWindow() or parent is None:
+def analysis_opening_frame(available):
+    """Retângulo externo inicial: 62% da largura e 90% da altura útil."""
+    width = max(1, available.width() * 62 // 100)
+    height = max(1, available.height() * 90 // 100)
+    return QRect(available.x() + (available.width() - width) // 2,
+                 available.y() + (available.height() - height) // 2,
+                 width, height)
+
+
+def place_analysis_centered(window, size=None):
+    """Dimensiona somente a análise no monitor da principal, incluindo a moldura."""
+    if not window.isWindow():
         return False
-    main_window = parent.window()
-    if main_window is window:
+    main_window = analysis_reference_window(window)
+    screen = main_window.screen() if main_window is not None else window.screen()
+    if screen is None:
         return False
-    main = install_half_screen_resize(main_window)
-    analysis = install_half_screen_resize(window)
-    if analysis._main_support is not main:
-        analysis._main_support = main
-        main._analysis_windows.append(weakref.ref(analysis))
-    main._main_on_left = True
-    main._active_analysis = weakref.ref(analysis)
-    target = analysis._restore_side_by_side(opening=True)
-    if target is None:
-        return False
-    # A preparação da prévia deve conservar a posição escolhida acima.
-    if hasattr(window, "_initial_window_position"):
-        window._initial_window_position = target.topLeft()
-        window._initial_position_is_client = False
+    if window.screen() is not screen:
+        window.setScreen(screen)
+    support = install_half_screen_resize(window)
+    support.update_minimum_size()
+    available = screen.availableGeometry()
+    target = analysis_opening_frame(available)
+    handle = _valid_window_handle(window)
+    if handle is not None:
+        margins = handle.frameMargins()
+        frame_width = margins.left() + margins.right()
+        frame_height = margins.top() + margins.bottom()
+    else:
+        # Sem uma referência nativa válida, usa as últimas margens conhecidas.
+        frame_width = support._frame_width
+        frame_height = support._frame_height
+    if size is None:
+        size = QSize(max(1, target.width() - frame_width), max(1, target.height() - frame_height))
+    else:
+        scale = min(1., max(1, available.width() - frame_width) / size.width(),
+                    max(1, available.height() - frame_height) / size.height())
+        size = QSize(max(1, int(size.width() * scale)), max(1, int(size.height() * scale)))
+    window.resize(size)
+    frame_size = window.size() + QSize(frame_width, frame_height)
+    position = QRect(available.x() + (available.width() - frame_size.width()) // 2,
+                     available.y() + (available.height() - frame_size.height()) // 2,
+                     frame_size.width(), frame_size.height()).topLeft()
+    window.move(position)
+    if handle is not None:
+        handle.setFramePosition(position)
     return True

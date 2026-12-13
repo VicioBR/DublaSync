@@ -1,0 +1,21 @@
+<h1>Final synchronization</h1>
+<ul><li><a href="#output.review">Check before generating</a></li><li><a href="#output.audio-video">Sync video or audio</a></li><li><a href="#output.copy-reencode">Copying and re-encoding</a></li><li><a href="#output.errors">Errors and cancellation</a></li></ul>
+<h2><a name="output.review"></a>Check before generating</h2>
+<ol>
+  <li>Confirm the value being edited and check which checkpoints are selected.</li>
+  <li>Listen before and after splices in <b>Adjusted dub</b>. Check the initial interval and any whole-track move.</li>
+  <li>Open <b>Synchronize</b> to see the available options. Resolve any plan warnings before continuing.</li>
+</ol>
+<h2><a name="output.audio-video"></a>Sync video or audio</h2>
+<p><img src="help-image:synchronize-menu" width="228" alt="Synchronize Video and Sync Audio options"></p>
+<p>Use <b>Synchronize Video</b> for a file with the reference video and the adjusted dub. It is unavailable for audio-only references. Use <b>Sync Audio</b> to generate the adjusted track.</p>
+<p>Choose the destination, check the proposed filename and extension, and confirm the options. Wait until processing finishes, then play the generated file to check sync.</p>
+<h2><a name="output.copy-reencode"></a>Copying and re-encoding</h2>
+<p><img src="help-image:output-mode" width="650" alt="Output mode dialog with copy and re-encoding options"></p>
+<p class="figure-caption">Read the precision options before saving the corrected audio.</p>
+
+<p>When the engine and format permit, copy the audio without re-encoding or use the hybrid splice mode. Copying depends on boundaries such as audio packets. Full re-encoding preserves sample-accurate cuts and moves when copy or hybrid mode cannot fit the plan.</p>
+<p>If asked to re-encode, read the reason and decide whether to continue. Use the remember option when it appears if you want to reuse the choice.</p>
+<h2><a name="output.errors"></a>Errors and cancellation</h2>
+<p>On failure, read the review status or log. Check that media and track properties are available, the plan is valid, and the required tool and codec are available.</p>
+<p>Use <b>Cancel</b> when offered during processing. Check the review state after failure or cancellation before retrying. After completion, compare the output with the reference.</p>

@@ -2,20 +2,20 @@
 
 import math
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication
 
 from ui.styles import tema_cobalto_ativo
+from ui.widgets.chart_view import ZoomableChart
 from utils.translations import tr
 from utils.number_format import format_milliseconds
 from utils.translation_helpers import tr_or_fallback as _tr_temporal
 
 
-class ResidualChartWidget(QWidget):
+class ResidualChartWidget(ZoomableChart):
     def __init__(self, parent=None, is_dark: bool = True):
-        super().__init__(parent)
-        self.is_dark = is_dark
+        super().__init__(parent, is_dark)
         self._caption = ""
         self._data = None
         self._pts = []
@@ -26,20 +26,16 @@ class ResidualChartWidget(QWidget):
         self._plot_rect = QRectF()
         self._pan_origin = None
         self._dragging = False
-        self._wheel_enabled = False
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
-        self.setProperty("checkpointLocalWheel", False)
         self.setToolTip(_tr_temporal(
             "temporal3_grafico_dica",
-            "Clique nos pontos para ver os detalhes. Clique dentro do gráfico para ativar "
-            "o zoom com a roda do mouse, centrado no cursor. Clique fora para desativar "
-            "o zoom. Com o gráfico ampliado, segure o botão esquerdo e arraste para "
-            "navegar pelo tempo."))
+            "Clique nos pontos para ver os detalhes. Use a roda para aproximar ou afastar, "
+            "inclusive além da visão completa. Com o gráfico ampliado, arraste para navegar. "
+            "Clique fora para desativar o zoom."))
         self.setCursor(Qt.CursorShape.ArrowCursor)
-        QApplication.instance().installEventFilter(self)
 
     def set_data(self, anchors: list, slope: float, intercept: float, scale: float):
+        self.set_zoom_available(bool(anchors))
         self._data = (anchors, slope, intercept, scale)
         self._selected = -1
         self._duration = max(1.0, max((a["t"] for a in anchors), default=0.0))
@@ -60,8 +56,8 @@ class ResidualChartWidget(QWidget):
 
     def _nearest_point(self, pos):
         best, bestd = -1, 14.0
-        for i, (x, y, _a, _ok) in enumerate(self._pts):
-            if not self._plot_rect.contains(QPointF(x, y)):
+        for i, (x, y, anchor, _ok) in enumerate(self._pts):
+            if anchor["t"] < 0 or not self._plot_rect.contains(QPointF(x, y)):
                 continue
             d = ((x - pos.x()) ** 2 + (y - pos.y()) ** 2) ** 0.5
             if d <= bestd:
@@ -77,6 +73,7 @@ class ResidualChartWidget(QWidget):
             super().mousePressEvent(event)
             return
         if inside_plot:
+            self.stop_zoom_animation()
             self._pan_origin = (event.position(), self._view_start,
                                 self._view_span, self._plot_rect.width())
             self._dragging = False
@@ -124,54 +121,16 @@ class ResidualChartWidget(QWidget):
             if (position - origin).manhattanLength() < QApplication.startDragDistance():
                 return
             self._dragging = True
+        if span >= self._duration:
+            return
         offset = (origin.x() - position.x()) / width * span
         self._view_start = max(0.0, min(self._duration - span, start + offset))
-        self._pts = []
+        self._clear_chart_hits()
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
         self.update()
 
-    def wheelEvent(self, event):
-        if (not self._wheel_enabled or not self.hasFocus()
-                or not self._plot_rect.contains(event.position())):
-            event.ignore()
-            return
-        delta = event.angleDelta().y() or event.pixelDelta().y()
-        if not delta:
-            event.ignore()
-            return
-        if self._pan_origin is not None:
-            event.accept()
-            return
-        fraction = (event.position().x() - self._plot_rect.left()) / self._plot_rect.width()
-        time = self._view_start + fraction * self._view_span
-        factor = 1.25 ** (max(-1200, min(1200, delta)) / 120.0)
-        span = max(1.0, min(self._duration, self._view_span / factor))
-        self._view_start = max(0.0, min(self._duration - span, time - fraction * span))
-        self._view_span = span
-        self._pts = []
-        self.setCursor(Qt.CursorShape.ArrowCursor)
-        self.update()
-        event.accept()
-
-    def _set_wheel_enabled(self, enabled):
-        self._wheel_enabled = bool(enabled)
-        self.setProperty("checkpointLocalWheel", self._wheel_enabled)
-
-    def focusOutEvent(self, event):
-        self._set_wheel_enabled(False)
-        super().focusOutEvent(event)
-
-    def hideEvent(self, event):
-        self._set_wheel_enabled(False)
-        super().hideEvent(event)
-
-    def eventFilter(self, watched, event):
-        # Rótulos sem foco também desativam o zoom quando recebem um clique.
-        if self._wheel_enabled and event.type() == QEvent.Type.MouseButtonPress:
-            if watched is not self and (not isinstance(watched, QWidget)
-                                        or not self.isAncestorOf(watched)):
-                self._set_wheel_enabled(False)
-        return super().eventFilter(watched, event)
+    def _clear_chart_hits(self):
+        self._pts.clear()
 
     @staticmethod
     def _fmt_t(t: float) -> str:
@@ -213,7 +172,7 @@ class ResidualChartWidget(QWidget):
             p.save()
             p.setFont(self.font())
             p.setPen(QColor(txt_dim))
-            caption_width = max(0, w - ml - 214)
+            caption_width = max(0, w - ml - 214 - self.zoom_header_width())
             caption = p.fontMetrics().elidedText(self._caption, Qt.TextElideMode.ElideRight, caption_width)
             p.drawText(ml, 0, caption_width, mt,
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, caption)
@@ -241,6 +200,7 @@ class ResidualChartWidget(QWidget):
         ymin -= pad
         ymax += pad
         xmin, xmax = self._view_start, self._view_start + self._view_span
+        visible_start, visible_end = max(0.0, xmin), min(self._duration, xmax)
 
         def mx(t):
             return ml + (t - xmin) / (xmax - xmin) * iw
@@ -273,8 +233,8 @@ class ResidualChartWidget(QWidget):
         time_steps = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
         step = next((value for value in time_steps if value >= target_step),
                     3600 * math.ceil(target_step / 3600))
-        t_val = math.ceil(xmin / step) * step
-        while t_val <= xmax:
+        t_val = math.ceil(visible_start / step) * step
+        while t_val <= visible_end:
             x = int(mx(t_val))
             p.setPen(QPen(QColor(grid), 1, Qt.PenStyle.DashLine))
             p.drawLine(x, mt, x, mt + ih)
@@ -285,7 +245,7 @@ class ResidualChartWidget(QWidget):
             p.drawText(lx, h - mb + 8, lw, 16, Qt.AlignmentFlag.AlignCenter, lbl)
             t_val += step
         p.save()
-        p.setClipRect(self._plot_rect)
+        p.setClipRect(QRectF(mx(visible_start), mt, mx(visible_end) - mx(visible_start), ih))
         p.setPen(QPen(QColor(blue), 2))
         valid_pts = [pt for pt in pts if pt[2]]
         if valid_pts:
@@ -306,7 +266,7 @@ class ResidualChartWidget(QWidget):
         for i, (t, v, ok, a) in enumerate(pts):
             x, y = mx(t), my(v)
             self._pts.append((x, y, a, ok))
-            if not xmin <= t <= xmax:
+            if not visible_start <= t <= visible_end:
                 continue
             p.setPen(Qt.PenStyle.NoPen)
             glow = QColor(green if ok else red)
@@ -324,10 +284,11 @@ class ResidualChartWidget(QWidget):
         p.restore()
         p.setPen(QPen(QColor(txt_dim), 1))
         good_count = sum(1 for _x, _y, _a, ok in self._pts if ok)
-        p.drawText(w - 200, 12, _tr_temporal("temporal2_inliers", "Válidos: {a}/{b}").format(a=good_count, b=len(self._pts)))
-        p.drawText(w - 200, 24, _tr_temporal("temporal2_escala_lbl", "Escala: {v}").format(v=f"{scale:.6f}"))
+        stats_left = w - 200 - self.zoom_header_width()
+        p.drawText(stats_left, 12, _tr_temporal("temporal2_inliers", "Válidos: {a}/{b}").format(a=good_count, b=len(self._pts)))
+        p.drawText(stats_left, 24, _tr_temporal("temporal2_escala_lbl", "Escala: {v}").format(v=f"{scale:.6f}"))
         if (0 <= self._selected < len(self._pts)
-                and xmin <= self._pts[self._selected][2]["t"] <= xmax):
+                and visible_start <= self._pts[self._selected][2]["t"] <= visible_end):
             x, y, a, ok = self._pts[self._selected]
             linhas = [
                 tr("chart_point_time").format(value0=self._fmt_t(a['t'])),

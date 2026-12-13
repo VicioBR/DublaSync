@@ -14,7 +14,6 @@ _TEXTS = {
         "download_folder_error": "Não foi possível criar ou acessar a pasta para baixar o libmpv:\n{path}\n\nVerifique as permissões de acesso à pasta.",
         "system_hint": "O libmpv é instalado pelo gerenciador de pacotes do sistema. Pode exigir autenticação.",
         "apply": "Aplicar", "cancel": "Cancelar", "source": "Site do mpv", "ready": "Biblioteca encontrada. Clique em Aplicar para usar o MPV.",
-        "saved_hint": "Feche e abra novamente a janela do player para usar o player escolhido. Se o MPV falhar, será usado o player padrão.",
         "folder_missing": "A pasta ou biblioteca do libmpv não existe ou foi excluída:\n{path}",
         "library_missing": "Nenhuma biblioteca libmpv foi encontrada. Selecione a pasta que contém a DLL, dylib ou so do libmpv. Uma instalação com apenas mpv.exe não é suficiente.",
         "library_invalid": "Não foi possível carregar o libmpv. Verifique se a biblioteca e suas dependências são compatíveis com a arquitetura do DublaSync e se a versão oferece a API de renderização.",
@@ -40,7 +39,6 @@ _TEXTS = {
         "download_folder_error": "The folder for downloading libmpv could not be created or accessed:\n{path}\n\nCheck the folder access permissions.",
         "system_hint": "libmpv is installed through your system package manager. Authentication may be required.",
         "apply": "Apply", "cancel": "Cancel", "source": "mpv website", "ready": "Library found. Click Apply to use MPV.",
-        "saved_hint": "Close and reopen the player window to use the selected player. If MPV fails, the default player is used.",
         "folder_missing": "The libmpv folder or library does not exist or has been deleted:\n{path}",
         "library_missing": "No libmpv library was found. Choose the folder containing the libmpv DLL, dylib or so. An installation with only mpv.exe is not sufficient.",
         "library_invalid": "libmpv could not be loaded. Check that the library and its dependencies match the DublaSync architecture and that the version provides the rendering API.",
@@ -66,7 +64,6 @@ _TEXTS = {
         "download_folder_error": "No se pudo crear o acceder a la carpeta para descargar libmpv:\n{path}\n\nCompruebe los permisos de acceso a la carpeta.",
         "system_hint": "libmpv se instala mediante el gestor de paquetes del sistema. Puede exigir autenticación.",
         "apply": "Aplicar", "cancel": "Cancelar", "source": "Sitio de mpv", "ready": "Biblioteca encontrada. Pulse Aplicar para usar MPV.",
-        "saved_hint": "Cierre y vuelva a abrir la ventana del reproductor para usar el reproductor elegido. Si MPV falla, se usa el reproductor predeterminado.",
         "folder_missing": "La carpeta o biblioteca de libmpv no existe o fue eliminada:\n{path}",
         "library_missing": "No se encontró una biblioteca libmpv. Elija la carpeta que contiene la DLL, dylib o so de libmpv. Una instalación con solo mpv.exe no es suficiente.",
         "library_invalid": "No se pudo cargar libmpv. Compruebe que la biblioteca y sus dependencias coincidan con la arquitectura de DublaSync y que la versión ofrezca la API de renderizado.",
@@ -84,16 +81,37 @@ _TEXTS = {
 }
 
 _TEXTS["pt"].update({
+    'validation_working': 'Validando a biblioteca libmpv…',
+    'validation_timeout': 'A validação do libmpv excedeu 10 segundos. Verifique a biblioteca e suas dependências.',
+    'runtime_restart_required': 'Reinicie o DublaSync antes de usar o MPV novamente ou trocar a versão da biblioteca.',
+    'applied_restart': 'Player salvo. Reinicie o DublaSync para usar a nova biblioteca MPV.',
+    'runtime_client_timeout': 'O cliente MPV deixou de responder por 10 segundos.',
+
+    "download_done_pending": "libmpv pronto. Clique em Aplicar para usar o MPV. Versões antigas bloqueadas serão removidas ao reiniciar o DublaSync, quando estiverem liberadas.",
     "applied": "Player salvo. Feche e reabra a janela do player para usar a opção escolhida.",
     "fallback": "O MPV não está disponível. O player padrão está em uso. Confira a pasta do libmpv em Configurações > Player de vídeo.",
     "frame_unavailable": "O MPV não gerou o quadro solicitado. A prévia continuará com o player padrão.",
 })
 _TEXTS["en"].update({
+    'validation_working': 'Validating libmpv…',
+    'validation_timeout': 'libmpv validation exceeded 10 seconds. Check the library and its dependencies.',
+    'runtime_restart_required': 'Restart DublaSync before using MPV again or changing library versions.',
+    'applied_restart': 'Player saved. Restart DublaSync to use the new MPV library.',
+    'runtime_client_timeout': 'The MPV client did not respond for 10 seconds.',
+
+    "download_done_pending": "libmpv is ready. Click Apply to use MPV. Locked older versions will be removed when DublaSync restarts, once released.",
     "applied": "Player saved. Close and reopen the player window to use the selected option.",
     "fallback": "MPV is unavailable. The default player is in use. Check the libmpv folder in Settings > Video player.",
     "frame_unavailable": "MPV did not generate the requested frame. The preview will continue with the default player.",
 })
 _TEXTS["es"].update({
+    'validation_working': 'Validando libmpv…',
+    'validation_timeout': 'La validación de libmpv superó los 10 segundos. Revise la biblioteca y sus dependencias.',
+    'runtime_restart_required': 'Reinicie DublaSync antes de volver a usar MPV o cambiar la versión de la biblioteca.',
+    'applied_restart': 'Reproductor guardado. Reinicie DublaSync para usar la nueva biblioteca MPV.',
+    'runtime_client_timeout': 'El cliente MPV no respondió durante 10 segundos.',
+
+    "download_done_pending": "libmpv listo. Pulse Aplicar para usar MPV. Las versiones antiguas bloqueadas se eliminarán al reiniciar DublaSync, cuando estén liberadas.",
     "applied": "Reproductor guardado. Cierre y vuelva a abrir la ventana del reproductor para usar la opción elegida.",
     "fallback": "MPV no está disponible. Se está usando el reproductor predeterminado. Revise la carpeta de libmpv en Configuración > Reproductor de vídeo.",
     "frame_unavailable": "MPV no generó el fotograma solicitado. La vista previa continuará con el reproductor predeterminado.",

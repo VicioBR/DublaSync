@@ -18,10 +18,12 @@ from ui.widgets.compact_toggle import CompactToggle
 
 
 class FilterSelectionDialog(QDialog):
-    def __init__(self, parent=None, *, allow_speed_only: bool = False):
+    def __init__(self, parent=None, *, allow_speed_only: bool = False,
+                 force_speed_only: bool = False):
         super().__init__(parent)
         self.setWindowTitle(tr("dlg_filtro_titulo"))
-        self.setFixedSize(380, 180)
+        if not allow_speed_only:
+            self.setFixedSize(380, 180)
         layout = QVBoxLayout(self)
         lbl = QLabel(tr("dlg_filtro_pergunta"))
         lbl.setWordWrap(True)
@@ -38,7 +40,8 @@ class FilterSelectionDialog(QDialog):
         layout.addWidget(self.radio_rubberband)
         layout.addWidget(self.radio_atempo)
         self.sync_mode_toggle = None
-        if allow_speed_only:
+        self._force_speed_only = bool(allow_speed_only and force_speed_only)
+        if allow_speed_only and not force_speed_only:
             mode_layout = QHBoxLayout()
             mode_layout.setSpacing(10)
             self.sync_mode_toggle = CompactToggle(
@@ -53,7 +56,7 @@ class FilterSelectionDialog(QDialog):
             mode_layout.addWidget(self.sync_mode_label, 1)
             layout.addLayout(mode_layout)
             self.sync_mode_toggle.toggled.connect(self._update_sync_mode)
-            self._update_sync_mode(True)
+            self._update_sync_mode(self.sync_mode_toggle.isChecked())
         btn_layout = QHBoxLayout()
         btn_cancel = QPushButton(tr("btn_cancelar"))
         btn_cancel.clicked.connect(self.reject)
@@ -65,7 +68,11 @@ class FilterSelectionDialog(QDialog):
         btn_layout.addWidget(btn_cancel)
         btn_layout.addWidget(btn_ok)
         layout.addLayout(btn_layout)
-        if allow_speed_only:
+        if allow_speed_only and force_speed_only:
+            layout.activate()
+            size = self.sizeHint()
+            self.setFixedSize(max(380, size.width()), max(180, size.height()))
+        elif allow_speed_only:
             self.setFixedSize(max(480, self.sizeHint().width()),
                               max(250, self.sizeHint().height()))
 
@@ -73,7 +80,10 @@ class FilterSelectionDialog(QDialog):
         return "atempo" if self.radio_atempo.isChecked() else "rubberband"
 
     def is_speed_only(self) -> bool:
-        return self.sync_mode_toggle is not None and not self.sync_mode_toggle.isChecked()
+        return self._force_speed_only or (
+            self.sync_mode_toggle is not None
+            and not self.sync_mode_toggle.isChecked()
+        )
 
     def _update_sync_mode(self, synchronize: bool):
         key = "dlg_filtro_velocidade_sincronia" if synchronize else "dlg_filtro_so_velocidade"

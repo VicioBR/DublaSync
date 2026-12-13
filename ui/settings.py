@@ -13,6 +13,8 @@ from ui.dialogs.mpv_settings import MpvSettingsDialog
 from ui.dialogs.temporal_analysis_dialogs import SegmentedThresholdDialog, TemporalThresholdDialog
 from ui.styles import tema_cobalto_ativo
 from ui.widgets.combo_option_delegate import ComboOptionHighlightDelegate
+from ui.dialogs.storage_settings import StorageSettingsDialog
+from ui.widgets.tooltips import refresh_tooltip_preference, set_tooltips_enabled, tooltips_enabled
 from utils import ffmpeg_tools, mkvtoolnix_handler
 from utils.mpv_texts import mpv_text
 from utils.output_directory import configured_output_directory
@@ -64,6 +66,8 @@ class SettingsTab(QWidget):
         self._setup_analysis()
         self._setup_player()
         self._setup_tools()
+        self._setup_shortcuts()
+        self._setup_storage()
         self._setup_restore()
         self.scroll.setWidget(self.content)
         self.view.theme_changed.connect(self.set_theme)
@@ -162,6 +166,11 @@ class SettingsTab(QWidget):
             lambda index: self.view._actions_idioma[self.language.itemData(index)].trigger())
         row.addWidget(self.language, 1)
         layout.addLayout(row)
+        self.show_tooltips = QCheckBox(st("show_tooltips"))
+        self.show_tooltips.setObjectName("settingsShowTooltips")
+        self.show_tooltips.setChecked(tooltips_enabled())
+        self.show_tooltips.toggled.connect(set_tooltips_enabled)
+        layout.addWidget(self.show_tooltips)
         layout.addStretch()
 
     def _setup_output(self):
@@ -270,7 +279,7 @@ class SettingsTab(QWidget):
         self.player = MpvSettingsDialog(self, embedded=True)
         self.player.folder.setCursor(Qt.CursorShape.ArrowCursor)
         self.player.status_label.setCursor(Qt.CursorShape.ArrowCursor)
-        for label in (self.player.introduction, self.player.hint_label, self.player.saved_hint):
+        for label in (self.player.introduction, self.player.hint_label):
             label.setObjectName("settingsHint")
         self.player.worker_idle.connect(self._player_idle)
         layout.addWidget(self.player)
@@ -297,6 +306,45 @@ class SettingsTab(QWidget):
         layout.addWidget(self.choose_mkv, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
 
+    def _setup_shortcuts(self):
+        layout = self._card("keyboard_shortcuts")
+        self.keyboard_shortcuts_button = self._button(st("keyboard_shortcuts"))
+        self.keyboard_shortcuts_button.clicked.connect(self._open_keyboard_shortcuts)
+        layout.addWidget(self.keyboard_shortcuts_button, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
+
+    def _open_keyboard_shortcuts(self):
+        from ui.dialogs.keyboard_shortcuts import KeyboardShortcutsDialog
+        KeyboardShortcutsDialog(self).exec()
+
+    def _setup_storage(self):
+        layout = self._card("storage_section")
+        self.storage_button = self._button(st("storage"))
+        self.storage_button.clicked.connect(self._open_storage)
+        layout.addWidget(self.storage_button, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
+
+        # Keep both cards stacked even when the settings grid has two columns.
+        shortcuts_card, storage_card = self._cards[-2:]
+        stack = QWidget()
+        stack_layout = QVBoxLayout(stack)
+        stack_layout.setContentsMargins(0, 0, 0, 0)
+        stack_layout.setSpacing(self.grid.spacing())
+        stack_layout.addWidget(shortcuts_card)
+        stack_layout.addWidget(storage_card)
+        self._cards[-2:] = [stack]
+
+        # The dialog lives as long as SettingsTab, not just while visible:
+        # storage owns the existing periodic timer and in-flight cleanup.
+        self.storage_dialog = StorageSettingsDialog(self)
+        self.storage = self.storage_dialog.storage
+
+    def _open_storage(self):
+        self.storage_dialog.exec()
+
+    def start_storage_maintenance(self):
+        self.storage.start()
+
     def _setup_restore(self):
         layout = self._card("restore")
         layout.addWidget(self._label("restore_hint", muted=True))
@@ -310,6 +358,7 @@ class SettingsTab(QWidget):
         if self._controller is not None:
             return
         self._controller = controller
+        self.storage.controller = controller
         self._bind_check(self.use_mkv, controller.action_mkvtoolnix)
         controller.action_mkvtoolnix.triggered.connect(self.refresh_tools)
         controller.action_ffmpeg.changed.connect(
@@ -365,6 +414,9 @@ class SettingsTab(QWidget):
 
     def refresh_after_reset(self, selected):
         if "preferences" in selected:
+            with QSignalBlocker(self.show_tooltips):
+                self.show_tooltips.setChecked(tooltips_enabled())
+            refresh_tooltip_preference()
             self._refresh_track_language()
             self.view.tab_extract.refresh_preferred_language()
         if "analysis" in selected:
@@ -427,6 +479,8 @@ class SettingsTab(QWidget):
         self.language.setCurrentIndex(self.language.findData(get_idioma()))
         self.language.blockSignals(blocked)
         self.language.setAccessibleName(st("language"))
+        self.show_tooltips.setText(st("show_tooltips"))
+        self.show_tooltips.setToolTip(st("show_tooltips_tip"))
         self._refresh_track_language()
         self.source.setText(st("source"))
         self.custom.setText(st("custom"))
@@ -454,7 +508,10 @@ class SettingsTab(QWidget):
         self.choose_mkv.setText(st("choose"))
         self.mkv_path.setPlaceholderText(st("no_mkv"))
         self.mkv_path.setAccessibleName(tr("menu_mkvtoolnix"))
+        self.keyboard_shortcuts_button.setText(st("keyboard_shortcuts"))
         self.restore_button.setText(st("restore"))
+        self.storage_button.setText(st("storage"))
+        self.storage_dialog.retranslate()
         self.refresh_tools()
 
     def set_theme(self, is_dark):
@@ -473,9 +530,9 @@ class SettingsTab(QWidget):
             QLabel#settingsSubtitle {{ font-size: 17px; font-weight: bold; }}
             QLabel#settingsCardTitle {{ font-size: 17px; font-weight: bold; }}
             QLabel#settingsHint {{ color: {muted}; }}
-            QLineEdit, QComboBox, QDoubleSpinBox {{ background: {bg}; color: {text};
+            QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {{ background: {bg}; color: {text};
                 border: 1px solid {border}; border-radius: 4px; padding: 5px; min-height: 20px; }}
-            QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {{ border-color: {accent}; }}
+            QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus {{ border-color: {accent}; }}
             QDoubleSpinBox#settingsThresholdSpin, QComboBox#settingsThresholdUnit {{ min-height: 22px; }}
             QPushButton#settingsTheme:checked {{ background: {accent}; color: {selected_text}; border-color: {accent}; }}
             QPushButton#settingsRestore {{ border-color: #a95549; }}

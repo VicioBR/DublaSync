@@ -47,14 +47,21 @@ class AnalysisMixin:
         self._mostrar_acao_em_andamento(self.view.btn_analyze)
         self._console_start()
         self._console_line("step", _tr_temporal("con_inicio_analise", "Iniciando análise de sincronia..."))
+        auxiliary = getattr(self, "_auxiliary_reference", None)
         self.worker = SyncWorker(
             self.guide_path,
             self.dubbed_path,
             self.guide_dur,
             self.dubbed_dur,
             self.guide_audio_idx,
-            self.audio_info.get('index', 0)
+            self.audio_info.get('index', 0),
+            subtitles=self._subtitle_sources(),
+            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
         )
+        if auxiliary is not None:
+            self.worker.auxiliary_diagnostic.connect(self._callback_da_operacao_atual(self._auxiliary_report))
+        self.worker.subtitle_diagnostic.connect(
+            self._callback_da_operacao_atual(self.view.log_technical_message))
         self.worker.progress.connect(self._callback_da_operacao_atual(self._atualizar_progresso_sincronia))
         self.worker.finished.connect(self._callback_da_operacao_atual(self.analysis_finished))
         self.worker.error.connect(self._callback_da_operacao_atual(self.operation_error))

@@ -1,0 +1,32 @@
+<h1>Mover áudio</h1>
+<p>Use o deslocamento para adiantar ou atrasar um intervalo da <b>Dublagem ajustada</b>. Compare a posição com o <b>Áudio original</b>.</p>
+<ul><li><a href="#move-audio.mode">Ativar e arrastar</a></li><li><a href="#move-audio.initial">Trecho inicial</a></li><li><a href="#move-audio.whole">Áudio inteiro</a></li><li><a href="#move-audio.values">Editar o deslocamento em ms</a></li></ul>
+
+<h2><a name="move-audio.mode"></a>Ativar e arrastar</h2>
+<p><img src="help-image:move-audio" width="820" alt="Botão Mover áudio ativo e trecho da dublagem em laranja"></p>
+<ol><li>Botão Mover áudio ativo.</li><li>Picos deslocados em laranja. As áreas hachuradas estão em preparação.</li></ol>
+
+<ol>
+  <li>Abra as waveforms e clique em <b>Mover áudio</b> ou use <kbd>M</kbd>. Nas regiões disponíveis da faixa inferior, o ponteiro muda para um cursor com duas setas.</li>
+  <li>Arraste em uma área livre do intervalo. Para a esquerda, a dublagem adianta. Para a direita, atrasa. O plano limita o arraste ao intervalo disponível. Os controles do checkpoint conservam seus <a href="help:correction.red-block">gestos de correção</a>. Desative o Loop do player para editar.</li>
+  <li>Solte para confirmar. Pressione <kbd>Esc</kbd> durante o arraste para cancelar ou use <a href="help:history.undo">Desfazer</a> depois de soltar.</li>
+</ol>
+<p>Quando o deslocamento retira áudio, passe sobre a tesoura laranja para ler a duração em milissegundos. Quando o plano acrescenta espaço ao intervalo, a região laranja pode indicar silêncio. Confira os dois limites pela escuta.</p>
+
+<h2><a name="move-audio.initial"></a>Trecho inicial</h2>
+<p><img src="help-image:initial-interval" width="228" alt="Controle Trecho inicial ao lado do SmartSync"></p>
+<p class="figure-caption">O valor ajusta o trecho inicial. A varinha compara automaticamente o mesmo intervalo.</p>
+
+<p>O controle <b>Trecho inicial</b> vai de zero até o primeiro checkpoint marcado. Um checkpoint marcado em zero ocupa esse lugar no plano. Com Mover áudio ativo, clique no valor para abrir o editor no cabeçalho. Se houver mais de um intervalo, escolha o alvo pelo horário.</p>
+<p>Dê um duplo clique direito no valor para zerar o deslocamento manual do alvo. Quando o controle oferecer <b>Reaplicar a correção automática do offset inicial</b>, clique nele para usar a sugestão do motor. A varinha analisa o intervalo com <a href="help:smart-sync.execute">SmartSync</a>.</p>
+
+<h2><a name="move-audio.whole"></a>Áudio inteiro</h2>
+<p>Quando nenhum checkpoint está marcado e o plano permite edição, use <b>Áudio inteiro</b> para ajustar o atraso global da Dublagem ajustada. Com checkpoints ativos, cada intervalo pode receber um deslocamento próprio. <b>Correção</b> indica o tempo acrescentado ou retirado na emenda.</p>
+
+<h2><a name="move-audio.values"></a>Editar o deslocamento em ms</h2>
+<p><img src="help-image:move-editor" width="210" alt="Editor embutido do deslocamento do trecho inicial"></p>
+<p class="figure-caption">Digite o deslocamento em milissegundos para o trecho exibido.</p>
+
+<p>Na coluna <b>Mover áudio</b>, dê um duplo clique no valor. Em <b>Trecho inicial</b> ou <b>Áudio inteiro</b>, clique uma vez. Escolha o intervalo se aparecer um seletor.</p>
+<p>Digite o deslocamento total que deseja guardar. Trocar <b>+60 ms</b> por <b>-40 ms</b> fixa o valor final em <b>-40 ms</b>. Digite <b>0</b> para retirar a intervenção. As setas do editor avançam de 1 em 1 ms entre -10 e 10 ms e de 10 em 10 ms fora dessa faixa. Fora da faixa, a primeira seta arredonda para o múltiplo de 10 mais próximo se o valor ainda não for múltiplo. Em caso de empate, a direção da seta decide.</p>
+<p>O editor embutido mostra a prévia na waveform. Pressione <kbd>Enter</kbd> ou clique fora para confirmar. Use <kbd>Esc</kbd> para descartar. O histórico registra a alteração confirmada.</p>

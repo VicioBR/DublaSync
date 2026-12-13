@@ -28,6 +28,7 @@ from utils.translations import tr
 from utils import ffmpeg_tools as ft
 from utils.frame_timecode import stream_frame_rate
 from utils.process_control import terminate_process, terminate_process_async
+from utils.crash_journal import diagnostic_worker, record_event, worker_context
 
 
 _METADATA_CACHE: OrderedDict = OrderedDict()
@@ -39,6 +40,33 @@ _MAX_WINDOW = 60.0
 
 class _Cancelled(Exception):
     pass
+
+
+class _FrameTimestampLog:
+    """Extrai PTS em fluxo, sem depender da cauda limitada do stderr."""
+
+    _PATTERN = re.compile(rb"\bn:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:")
+    _MAX_LINE_PREFIX = 1024
+
+    def __init__(self, expected_frames):
+        # Um registro extra basta para detectar excesso sem acumular um log
+        # inteiro. Linhas longas de SEI/metadados não entram neste buffer.
+        self._limit = expected_frames + 1
+        self._line = bytearray()
+        self.frames = []
+
+    def feed(self, data):
+        for part in data.splitlines(keepends=True):
+            available = self._MAX_LINE_PREFIX - len(self._line)
+            self._line.extend(part[:available])
+            if part.endswith((b"\n", b"\r")):
+                self.finish()
+
+    def finish(self):
+        match = self._PATTERN.search(self._line)
+        if match is not None and len(self.frames) < self._limit:
+            self.frames.append((int(match[1]), int(match[2])))
+        self._line.clear()
 
 
 def _number(value, default=0.0) -> float:
@@ -68,14 +96,18 @@ class _PreviewWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, file_path: str, parent=None):
+        record_event("worker.create.begin", worker=type(self).__name__, worker_id=hex(id(self)),
+                     file_path=str(file_path))
         super().__init__(parent)
         self.file_path = str(file_path)
         self.process: subprocess.Popen | None = None
         self._cancelled = threading.Event()
         self._process_lock = threading.Lock()
+        record_event("worker.create.end", **worker_context(self))
 
     def cancel(self) -> None:
         """Pode ser chamado pela interface; nunca espera pelo subprocesso."""
+        record_event("worker.cancel", **worker_context(self))
         self._cancelled.set()
         self.requestInterruption()
         with self._process_lock:
@@ -86,10 +118,13 @@ class _PreviewWorker(QThread):
         if self._cancelled.is_set() or self.isInterruptionRequested():
             raise _Cancelled()
 
-    def _execute(self, command: list[str], *, consumer=None,
+    @diagnostic_worker("preview.process")
+    def _execute(self, command: list[str], *, consumer=None, stderr_consumer=None,
                  limit: int = 8 * 1024 * 1024, timeout: float = 45.0):
         """Drena ambas as pipes com fila limitada e prazo de execução."""
         self._check_cancelled()
+        record_event("process.spawn.begin", command=command, timeout=timeout,
+                     **worker_context(self))
         process = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -97,6 +132,7 @@ class _PreviewWorker(QThread):
         )
         with self._process_lock:
             self.process = process
+        record_event("process.spawn.end", pid=process.pid, **worker_context(self))
         messages: queue.Queue = queue.Queue(maxsize=8)
         stop = threading.Event()
 
@@ -140,6 +176,8 @@ class _PreviewWorker(QThread):
                 if data is None:
                     finished.add(name)
                 elif name == "err":
+                    if stderr_consumer is not None:
+                        stderr_consumer(data)
                     errors.extend(data)
                     if len(errors) > 65536:
                         del errors[:-65536]
@@ -169,6 +207,9 @@ class _PreviewWorker(QThread):
             with self._process_lock:
                 if self.process is process:
                     self.process = None
+            record_event("process.exit", pid=process.pid, returncode=process.returncode,
+                         stderr=errors[-2000:].decode("utf-8", "replace"),
+                         cancelled=self._cancelled.is_set(), **worker_context(self))
 
     def _metadata(self) -> dict:
         self._check_cancelled()
@@ -224,16 +265,22 @@ class _PreviewWorker(QThread):
                 _METADATA_CACHE.popitem(last=False)
         return result
 
+    @diagnostic_worker("preview.run")
     def run(self) -> None:
         try:
-            result = self._build_preview()
+            result = self._preview_result()
             self._check_cancelled()
             self.ready.emit(result)
         except _Cancelled:
-            pass
+            record_event("preview.cancelled", **worker_context(self))
         except Exception as error:
+            record_event("preview.failed", error_type=type(error).__name__, error=str(error),
+                         **worker_context(self))
             if not self._cancelled.is_set():
                 self.failed.emit(str(error))
+
+    def _preview_result(self):
+        return self._build_preview()
 
 
 class ChapterPreviewInfoWorker(_PreviewWorker):
@@ -411,7 +458,8 @@ class FramePreviewWorker(_PreviewWorker):
         # os PTS absolutos no filtro. Usar seek_timestamp=1 junto à busca
         # precisa pode aplicar o start_time duas vezes em certos demuxers.
         relative_seek = max(0.0, seek - origin)
-        raw, diagnostic = self._execute([
+        timestamps = _FrameTimestampLog(1)
+        raw, _ = self._execute([
             metadata["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "info", "-copyts",
             "-ss", f"{relative_seek:.9f}", "-t", "4",
             "-threads", "2", "-i", self.file_path, "-map", f"0:{stream['index']}",
@@ -419,17 +467,18 @@ class FramePreviewWorker(_PreviewWorker):
             f"select=eq(pts\\,{chosen['pts']}),scale={width}:{height}:flags=bilinear,setsar=1,showinfo",
             "-frames:v", "1", "-fps_mode", "passthrough", "-pix_fmt", "rgb24",
             "-f", "rawvideo", "pipe:1",
-        ], limit=960 * 540 * 3 + 65536)
+        ], limit=960 * 540 * 3 + 65536, stderr_consumer=timestamps.feed)
         # showinfo verifica a associação imagem/PTS; nunca retornamos uma
         # imagem aproximada rotulada com o timestamp do quadro solicitado.
-        decoded = re.search(r"\bn:\s*0\s+pts:\s*(-?\d+)\s+pts_time:\s*([-+\d.eE]+)", diagnostic)
-        if len(raw) != width * height * 3 or decoded is None or int(decoded.group(1)) != chosen["pts"]:
+        timestamps.finish()
+        decoded = next((pts for index, pts in timestamps.frames if index == 0), None)
+        if len(raw) != width * height * 3 or decoded != chosen["pts"]:
             raise RuntimeError(tr("preview_frame_decode_error"))
         image = QImage(raw, width, height, width * 3, QImage.Format.Format_RGB888).copy()
         result = self._frame_record(frames, frames.index(chosen), origin, stream_start, epsilon,
                                     all_videos.index(stream), reached_start, reached_end, image)
         result.update(first=found_first, last=found_last,
-                      frame_rate=stream_frame_rate(stream))
+                      frame_rate=stream_frame_rate(stream), pts=chosen["pts"])
         return result
 
 
@@ -584,10 +633,11 @@ class FramePrefetchWorker(FramePreviewWorker):
                 images.append(QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy())
 
         selected_frames = [frames[index] for index, record in wanted]
+        timestamps = _FrameTimestampLog(len(selected_frames))
         relative_seek = max(0.0, selected_frames[0]["time"] - origin - 1.0)
         span = selected_frames[-1]["time"] - selected_frames[0]["time"] + 2.0
         selection = "+".join(f"eq(pts\\,{frame['pts']})" for frame in selected_frames)
-        _, diagnostic = self._execute([
+        self._execute([
             metadata["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "info", "-copyts",
             "-ss", f"{relative_seek:.9f}", "-t", f"{span:.9f}", "-threads", "2",
             "-i", self.file_path, "-map", f"0:{stream['index']}", "-an", "-sn", "-dn",
@@ -595,8 +645,9 @@ class FramePrefetchWorker(FramePreviewWorker):
             f"select={selection},scale={width}:{height}:flags=bilinear,setsar=1,showinfo",
             "-frames:v", str(len(selected_frames)), "-fps_mode", "passthrough",
             "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
-        ], consumer=consume)
-        decoded_pts = [int(value) for value in re.findall(r"\bn:\s*\d+\s+pts:\s*(-?\d+)\s+pts_time:", diagnostic)]
+        ], consumer=consume, stderr_consumer=timestamps.feed)
+        timestamps.finish()
+        decoded_pts = [pts for index, pts in timestamps.frames]
         if pending or len(images) != len(wanted) or decoded_pts != [frame["pts"] for frame in selected_frames]:
             raise RuntimeError(tr("preview_frame_timestamps_error"))
         for (_, record), image in zip(wanted, images):
@@ -604,15 +655,32 @@ class FramePrefetchWorker(FramePreviewWorker):
         return {"frames": records}
 
 
+class _WaveformWorker(_PreviewWorker):
+    peak_cache_key = None
+    peak_stage = Signal(str)
+
+    def _preview_result(self):
+        if self.peak_cache_key is None:
+            self.peak_stage.emit("wave_generating")
+            return super()._preview_result()
+        from workers.waveform_peak_cache import cached_peaks
+
+        interval = (self.region_start, self.region_start + self.duration,
+                    self.samples_per_bin / _SAMPLE_RATE)
+        return cached_peaks(self.peak_cache_key, self._build_preview, self._check_cancelled,
+                            interval=interval, on_stage=self.peak_stage.emit)
+
+
 class _PeakAccumulator:
     """Reduz PCM em fluxo, sem guardar o áudio decodificado completo."""
 
-    def __init__(self, channels: int, duration: float):
+    def __init__(self, channels: int, duration: float, samples_per_bin: int):
         self.channels = channels
+        self.samples_per_bin = samples_per_bin
         self.sample_limit = max(1, round(duration * _SAMPLE_RATE))
         self.count = 0
         self.remainder = b""
-        bins = math.ceil(self.sample_limit / _SAMPLES_PER_BIN)
+        bins = math.ceil(self.sample_limit / samples_per_bin)
         self.peaks = np.empty((bins, 2), dtype=np.float32)
         self.peaks[:, 0] = np.inf
         self.peaks[:, 1] = -np.inf
@@ -628,11 +696,16 @@ class _PeakAccumulator:
         samples = np.frombuffer(data, dtype="<f4", count=usable // 4).reshape(-1, self.channels)
         samples = samples[:remaining]
         samples = np.nan_to_num(samples, copy=True, nan=0.0, posinf=1.0, neginf=-1.0)
-        bins = (np.arange(len(samples), dtype=np.int64) + self.count) // _SAMPLES_PER_BIN
+        size = self.samples_per_bin
+        first_bin, offset = divmod(self.count, size)
+        starts = np.r_[0, np.arange(size - offset, len(samples), size)]
+        target = self.peaks[first_bin:first_bin + len(starts)]
         # Mantém os extremos de TODOS os canais; uma mixagem mono poderia
         # cancelar completamente canais de polaridades opostas.
-        np.minimum.at(self.peaks[:, 0], bins, samples.min(axis=1))
-        np.maximum.at(self.peaks[:, 1], bins, samples.max(axis=1))
+        minima = np.minimum.reduceat(samples.min(axis=1), starts)
+        maxima = np.maximum.reduceat(samples.max(axis=1), starts)
+        np.minimum(target[:, 0], minima, out=target[:, 0])
+        np.maximum(target[:, 1], maxima, out=target[:, 1])
         self.count += len(samples)
 
     def result(self) -> np.ndarray:
@@ -641,14 +714,19 @@ class _PeakAccumulator:
         return self.peaks
 
 
-class WaveformPreviewWorker(_PreviewWorker):
+class WaveformPreviewWorker(_WaveformWorker):
     """Waveform de uma região de até 60 s; audio_index é o ordinal 0:a:N."""
 
-    def __init__(self, file_path: str, audio_index: int, start: float, duration: float, parent=None):
+    keep_window = False
+
+    def __init__(self, file_path: str, audio_index: int, start: float, duration: float, parent=None,
+                 *, clip_to_audio=False, samples_per_bin=_SAMPLES_PER_BIN):
         super().__init__(file_path, parent)
         self.audio_index = int(audio_index)
         self.region_start = max(0.0, _number(start))
         self.duration = min(_MAX_WINDOW, max(0.001, _number(duration, 0.001)))
+        self.clip_to_audio = clip_to_audio
+        self.samples_per_bin = samples_per_bin
 
     def _build_preview(self) -> dict:
         metadata = self._metadata()
@@ -661,11 +739,23 @@ class WaveformPreviewWorker(_PreviewWorker):
             raise RuntimeError(tr("preview_channel_limit"))
         start = self.region_start
         duration = self.duration
+        if self.clip_to_audio:
+            origin = metadata["origin"]
+            stream_start = _number(stream.get("start_time"), origin)
+            stream_end = _stream_end(stream, stream_start)
+            end = start + duration if stream_end is None else min(start + duration, stream_end - origin)
+            start = max(start, stream_start - origin)
+            duration = end - start
+        window_duration = duration
         if metadata["duration"] > 0:
             duration = min(duration, max(0.0, metadata["duration"] - start))
+        step = self.samples_per_bin / _SAMPLE_RATE
         if duration <= 0:
-            return {"start": start, "end": start, "peaks": np.zeros((0, 2), dtype=np.float32), "step": 0.001}
-        accumulator = _PeakAccumulator(channels, duration)
+            if self.keep_window:
+                return {"start": start, "end": start + window_duration, "step": step,
+                        "peaks": np.zeros((math.ceil(window_duration / step), 2), dtype=np.float32)}
+            return {"start": start, "end": start, "peaks": np.zeros((0, 2), dtype=np.float32), "step": step}
+        accumulator = _PeakAccumulator(channels, duration, self.samples_per_bin)
         absolute_start = metadata["origin"] + start
         absolute_end = absolute_start + duration
         seek = max(metadata["origin"], absolute_start - 1.0)
@@ -676,7 +766,7 @@ class WaveformPreviewWorker(_PreviewWorker):
             f"atrim=start={absolute_start:.9f}:end={absolute_end:.9f},"
             f"asetpts=PTS-({absolute_start:.9f})/TB,"
             f"aresample={_SAMPLE_RATE}:async=1:first_pts=0,"
-            f"apad,atrim=duration={duration:.9f}"
+            f"{'apad,' if not self.clip_to_audio else ''}atrim=duration={duration:.9f}"
         )
         self._execute([
             metadata["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "error", "-copyts",
@@ -686,21 +776,39 @@ class WaveformPreviewWorker(_PreviewWorker):
             "-af", filters, "-ac", str(channels), "-ar", str(_SAMPLE_RATE),
             "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1",
         ], consumer=accumulator.feed, timeout=90.0)
-        return {"start": start, "end": start + duration, "peaks": accumulator.result(),
-                "step": _SAMPLES_PER_BIN / _SAMPLE_RATE}
+        peaks = accumulator.result()
+        if self.clip_to_audio:
+            duration = min(duration, accumulator.count / _SAMPLE_RATE)
+            peaks = peaks[:math.ceil(duration / step)]
+        elif self.keep_window and window_duration > duration:
+            peaks = np.pad(peaks, ((0, max(0, math.ceil(window_duration / step) - len(peaks))), (0, 0)))
+            duration = window_duration
+        return {"start": start, "end": start + duration, "peaks": peaks, "step": step}
 
 
 class AlignedWaveformPreviewWorker(WaveformPreviewWorker):
     """Áudio da dublagem na régua do vídeo, incluindo silêncio fora do arquivo."""
 
-    def __init__(self, file_path, audio_index, start, duration, offset, parent=None):
-        super().__init__(file_path, audio_index, start, duration, parent)
+    def __init__(self, file_path, audio_index, start, duration, offset, parent=None,
+                 *, samples_per_bin=_SAMPLES_PER_BIN):
+        super().__init__(file_path, audio_index, start, duration, parent, samples_per_bin=samples_per_bin)
         self.offset = float(offset)
+        self.rendered_wave_info = None
+
+    def _metadata(self):
+        if self.rendered_wave_info is None:
+            return super()._metadata()
+        channels, duration = self.rendered_wave_info
+        ffmpeg = ft.find_ffmpeg_exe()
+        if not ffmpeg:
+            raise RuntimeError(tr("preview_ffmpeg_configure"))
+        return {"streams": [{"codec_type": "audio", "channels": channels}],
+                "origin": 0., "duration": duration, "ffmpeg": str(ffmpeg)}
 
     def _build_preview(self) -> dict:
         start, duration = self.region_start, self.duration
         metadata = self._metadata()
-        step = _SAMPLES_PER_BIN / _SAMPLE_RATE
+        step = self.samples_per_bin / _SAMPLE_RATE
         peaks = np.zeros((math.ceil(duration / step), 2), dtype=np.float32)
         source_start = max(0.0, start - self.offset)
         source_end = start - self.offset + duration

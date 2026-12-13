@@ -1,17 +1,20 @@
 """Ferramentas de detecção, verificação e instalação do FFmpeg (Windows)."""
 import os
+import ntpath
 import re
 import shutil
 import subprocess
 import json
 import zipfile
+import stat
 import hashlib
 import hmac
 from uuid import uuid4
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable, Dict, Optional
 from urllib.request import Request, urlopen
 from utils.translations import tr
+from utils.resource_limits import check_size
 from utils.process_control import process_creationflags, run_cancellable
 
 try:
@@ -30,6 +33,10 @@ FALLBACK_URL: str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essential
 # evita extrair um download corrompido ou incompleto antes de usar o FFmpeg.
 FALLBACK_SHA256_URL: str = f"{FALLBACK_URL}.sha256"
 USER_AGENT: str = "DublaSync/1.0"
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 4096
+MAX_CHECKSUM_BYTES = 64 * 1024
 
 
 def local_ffmpeg_directory() -> Path:
@@ -393,7 +400,9 @@ def obter_checksum_sha256(url: str) -> str:
     """Lê e normaliza o SHA-256 publicado pelo fornecedor do arquivo."""
     request = Request(url, headers={"User-Agent": USER_AGENT})
     with urlopen(request, timeout=60) as response:
-        text = response.read().decode("utf-8", errors="replace")
+        content = response.read(MAX_CHECKSUM_BYTES + 1)
+        check_size(len(content), MAX_CHECKSUM_BYTES)
+        text = content.decode("utf-8", errors="replace")
     match = re.search(r"\b([a-fA-F0-9]{64})\b", text)
     if not match:
         raise RuntimeError(tr("ffmpeg_download_hash_missing"))
@@ -427,6 +436,7 @@ def download_file(url: str, dest: Path,
     try:
         with urlopen(request, timeout=60) as response, open(temporary, "wb") as out:
             total = int(response.headers.get("Content-Length", 0))
+            check_size(total, MAX_ARCHIVE_BYTES)
             done = 0
             while True:
                 if cancel_cb and cancel_cb():
@@ -434,8 +444,9 @@ def download_file(url: str, dest: Path,
                 chunk = response.read(262144)
                 if not chunk:
                     break
-                out.write(chunk)
                 done += len(chunk)
+                check_size(done, MAX_ARCHIVE_BYTES)
+                out.write(chunk)
                 if progress_cb and total > 0:
                     progress_cb(min(99, int(done * 100 / total)))
         if expected_sha256:
@@ -447,7 +458,17 @@ def download_file(url: str, dest: Path,
 def _validate_archive_members(member_names, dest_dir: Path) -> None:
     """Impede arquivos de arquivo compactado de escaparem da pasta destino."""
     destination = dest_dir.resolve()
+    seen = set()
     for name in member_names:
+        windows = PureWindowsPath(name)
+        if (windows.drive or windows.root or ".." in windows.parts
+                or "\\" in name or any(":" in part or part.rstrip(" .") != part
+                                             or ntpath.isreserved(part) for part in windows.parts)):
+            raise RuntimeError(tr("ffmpeg_archive_unsafe_path"))
+        key = str(windows).casefold()
+        if key in seen:
+            raise RuntimeError(tr("ffmpeg_archive_unsafe_path"))
+        seen.add(key)
         target = (dest_dir / name).resolve()
         try:
             target.relative_to(destination)
@@ -457,16 +478,52 @@ def _validate_archive_members(member_names, dest_dir: Path) -> None:
 
 def extract_archive(archive_path: Path, dest_dir: Path) -> None:
     """Extrai um ZIP ou 7Z para a pasta de destino."""
+    check_size(Path(archive_path).stat().st_size, MAX_ARCHIVE_BYTES)
     nome = str(archive_path).lower()
     if nome.endswith(".7z"):
         if not HAS_PY7ZR:
             raise RuntimeError(tr("ffmpeg_py7zr_missing"))
         with py7zr.SevenZipFile(archive_path, mode='r') as z:
+            members = z.list()
+            check_size(len(members), MAX_ARCHIVE_MEMBERS)
+            total = 0
+            for member in members:
+                if getattr(member, "is_symlink", False):
+                    raise RuntimeError(tr("ffmpeg_archive_unsafe_path"))
+                size = getattr(member, "uncompressed", None)
+                if size is None and member.is_directory:
+                    size = 0
+                if not isinstance(size, int):
+                    raise ValueError(tr("ffmpeg_archive_unsafe_path"))
+                check_size(size, MAX_EXTRACTED_BYTES)
+                total += size
+                check_size(total, MAX_EXTRACTED_BYTES)
             _validate_archive_members(z.getnames(), dest_dir)
             z.extractall(path=dest_dir)
     elif nome.endswith(".zip"):
         with zipfile.ZipFile(archive_path) as z:
-            _validate_archive_members((item.filename for item in z.infolist()), dest_dir)
-            z.extractall(dest_dir)
+            members = z.infolist()
+            check_size(len(members), MAX_ARCHIVE_MEMBERS)
+            total = 0
+            for member in members:
+                if stat.S_ISLNK(member.external_attr >> 16):
+                    raise RuntimeError(tr("ffmpeg_archive_unsafe_path"))
+                check_size(member.file_size, MAX_EXTRACTED_BYTES)
+                total += member.file_size
+                check_size(total, MAX_EXTRACTED_BYTES)
+            _validate_archive_members((item.filename for item in members), dest_dir)
+            # Enforce the actual extracted byte budget as well as metadata.
+            written = 0
+            for member in members:
+                if member.is_dir():
+                    (dest_dir / member.filename).mkdir(parents=True, exist_ok=True)
+                    continue
+                target = dest_dir / member.filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(member) as source, target.open("xb") as output:
+                    while chunk := source.read(1024 * 1024):
+                        written += len(chunk)
+                        check_size(written, MAX_EXTRACTED_BYTES)
+                        output.write(chunk)
     else:
         raise ValueError(tr("ffmpeg_archive_format_unsupported"))

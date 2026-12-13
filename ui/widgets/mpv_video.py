@@ -19,7 +19,11 @@ from PySide6.QtCore import QObject, QRect, QSize, QThread, QTimer, Qt, Signal, S
 from PySide6.QtGui import QImage, QOpenGLContext, QPainter, QPalette, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
-from utils.mpv_settings import load_mpv_library
+from utils.mpv_decoding import DecoderMonitor
+from utils.mpv_settings import (load_mpv_library, validate_mpv_library,
+                                ensure_mpv_runtime_available, block_mpv_runtime, mpv_restart_required,
+                                MpvConfigurationError, MPV_CLIENT_OPTIONS)
+from utils.crash_journal import record_event
 from utils.mpv_texts import mtr
 
 
@@ -171,6 +175,7 @@ class _API:
 class _Client(QObject):
     initialized = Signal(object, object)
     loaded = Signal()
+    decoderChanged = Signal(str)
     restarted = Signal(int)
     sampled = Signal(int, int, object, bool, bool, int, bool, bool)
     failed = Signal(str)
@@ -184,6 +189,7 @@ class _Client(QObject):
         self.handle = None
         self._closed = False
         self._loaded = False
+        self._decoder = DecoderMonitor()
         self._seek_token = 0
         self._ready_token = -1
         self._seek_started_token = None
@@ -202,25 +208,28 @@ class _Client(QObject):
     @Slot()
     def initialize(self):
         try:
+            ensure_mpv_runtime_available()
+            # Probe in the client thread, before importing native code into this process.
+            validate_mpv_library(self.library_path)
+            ensure_mpv_runtime_available()
+            record_event("mpv.client.initialize.begin", library=self.library_path, file=self.file_path)
             self.api = _API(load_mpv_library(self.library_path))
+            record_event("mpv.client.create.begin", library=self.library_path)
             self.handle = self.api.lib.mpv_create()
             if not self.handle:
                 raise RuntimeError("mpv_create")
             # No user mpv config/scripts, external window, subtitles or audio.
-            options = {"config": "no", "vo": "libmpv", "pause": "yes", "idle": "yes",
-                       "keep-open": "yes", "aid": "no", "sid": "no", "mute": "yes",
-                       "terminal": "no", "input-default-bindings": "no",
-                       "input-vo-keyboard": "no", "osc": "no", "osd-level": "0",
-                       "hwdec": "auto", "rebase-start-time": "yes",
-                       "hr-seek": "yes", "hr-seek-framedrop": "no",
-                       "video-timing-offset": "0"}
-            for name, value in options.items():
+            for name, value in MPV_CLIENT_OPTIONS.items():
                 self.api.check(self.api.lib.mpv_set_option_string(
                     self.handle, name.encode("ascii"), value.encode("ascii")))
+            record_event("mpv.client.options.end", library=self.library_path)
             self.api.check(self.api.lib.mpv_initialize(self.handle))
             self.api.lib.mpv_set_wakeup_callback(self.handle, self._wake_callback, None)
+            record_event("mpv.client.initialize.end", library=self.library_path)
             self.initialized.emit(self.api, self.handle)
         except Exception as error:
+            if self.api is not None:
+                block_mpv_runtime("native client initialization failed")
             self.failed.emit(mtr("runtime_init_error", error=str(error)))
             self.shutdown()
 
@@ -229,7 +238,9 @@ class _Client(QObject):
         if self._closed or not self.handle:
             return
         try:
+            record_event("mpv.file.load.begin", file=self.file_path)
             self.api.command(self.handle, "loadfile", self.file_path, "replace")
+            record_event("mpv.file.load.end", file=self.file_path)
         except Exception as error:
             self.failed.emit(mtr("runtime_file_error", error=str(error)))
 
@@ -284,7 +295,7 @@ class _Client(QObject):
             self.failed.emit(mtr("runtime_file_error", error=str(error)))
 
     @Slot(float, int)
-    def seek(self, seconds, token):
+    def seek(self, seconds, token, *, exact=True):
         if self._closed or not self.handle:
             return
         if not self._loaded:
@@ -297,9 +308,17 @@ class _Client(QObject):
             self.poll()
             self._seek_token, self._ready_token = token, -1
             self._seek_started_token = None
-            self.api.command(self.handle, "seek", f"{max(0.0, seconds):.9f}", "absolute+exact")
+            self.api.command(self.handle, "seek", f"{max(0.0, seconds):.9f}",
+                             "absolute+exact" if exact else "absolute+keyframes")
         except Exception as error:
             self.failed.emit(mtr("runtime_file_error", error=str(error)))
+
+    @Slot(float, int)
+    def preview_seek(self, seconds, token):
+        # Preview is only requested after FILE_LOADED. Never defer an
+        # approximate seek over a subsequently queued exact request.
+        if self._loaded:
+            self.seek(seconds, token, exact=False)
 
     @Slot(int)
     def select_track(self, index):
@@ -329,6 +348,8 @@ class _Client(QObject):
         seeking = self.api.value(self.handle, "seeking", _FORMAT_FLAG, C.c_int)
         eof = self.api.value(self.handle, "eof-reached", _FORMAT_FLAG, C.c_int)
         cache_paused = self.api.value(self.handle, "paused-for-cache", _FORMAT_FLAG, C.c_int)
+        self._decoder.poll(lambda: self.api.string(self.handle, "hwdec-current"),
+                           self.decoderChanged.emit)
         self.sampled.emit(render_serial, seek_token, pts, bool(paused),
                           seeking is None or bool(seeking), self._ready_token,
                           bool(eof), bool(cache_paused))
@@ -341,8 +362,10 @@ class _Client(QObject):
         if self.handle:
             self.api.lib.mpv_set_wakeup_callback(self.handle, _CALLBACK(), None)
             # The widget frees the OpenGL render context before queuing this.
+            record_event("mpv.client.shutdown.begin", library=self.library_path)
             self.api.lib.mpv_terminate_destroy(self.handle)
             self.handle = None
+            record_event("mpv.client.shutdown.end", library=self.library_path)
         self.finished.emit()
 
 
@@ -359,19 +382,25 @@ class _FrameRequest:
 class MpvVideoWidget(QOpenGLWidget):
     failed = Signal(str)
     ready = Signal()
+    decoderChanged = Signal(str)
     playbackFramePresented = Signal(float)
     playbackEnded = Signal()
     transportSuspended = Signal(bool)
     frameReady = Signal(int, float, QImage)
+    frameUnavailable = Signal(int, str)
     _loadRequested = Signal()
     _pauseRequested = Signal(bool)
     _seekRequested = Signal(float, int)
+    _previewSeekRequested = Signal(float, int)
     _trackRequested = Signal(int)
     _sampleRequested = Signal(int, int)
     _shutdownRequested = Signal()
     _renderUpdate = Signal()
 
     def __init__(self, library_path: str | Path, file_path: str, parent=None):
+        ensure_mpv_runtime_available()
+        if mpv_restart_required(library_path):
+            raise MpvConfigurationError(mtr("runtime_restart_required"))
         if parent is not None:
             # Associa o OpenGL à janela da prévia antes de criar o widget.
             # Sem esse handle, o Qt pode recriar a janela principal já visível.
@@ -410,6 +439,7 @@ class MpvVideoWidget(QOpenGLWidget):
         self._transport_frozen = None
         self._transport_suspended = False
         self._request = None
+        self._preview_seek_token = None
         self._sample_inflight = False
         self._capturing = False
         self._paused_image = QImage()
@@ -422,11 +452,17 @@ class MpvVideoWidget(QOpenGLWidget):
         self._frame_timeout = QTimer(self)
         self._frame_timeout.setSingleShot(True)
         self._frame_timeout.setInterval(8000)
-        self._frame_timeout.timeout.connect(lambda: self._fail(mtr("runtime_frame_timeout")))
+        self._frame_timeout.timeout.connect(self._frame_timed_out)
         self._startup_timeout = QTimer(self)
         self._startup_timeout.setSingleShot(True)
         self._startup_timeout.setInterval(15000)
-        self._startup_timeout.timeout.connect(lambda: self._fail(mtr("runtime_frame_timeout")))
+        self._startup_timeout.timeout.connect(self._startup_failed)
+        # A stuck synchronous client call cannot answer a sample request. The
+        # GUI watchdog must not wait for the worker or enqueue more samples.
+        self._sample_timeout = QTimer(self)
+        self._sample_timeout.setSingleShot(True)
+        self._sample_timeout.setInterval(10000)
+        self._sample_timeout.timeout.connect(self._client_unresponsive)
         self._sample_timer = QTimer(self)
         self._sample_timer.setInterval(30)
         self._sample_timer.timeout.connect(self._request_sample)
@@ -437,12 +473,14 @@ class MpvVideoWidget(QOpenGLWidget):
         self._thread.started.connect(self._client.initialize)
         self._client.initialized.connect(self._client_initialized)
         self._client.loaded.connect(self._file_loaded)
+        self._client.decoderChanged.connect(self.decoderChanged)
         self._client.restarted.connect(self._playback_restarted)
         self._client.sampled.connect(self._sample_ready)
         self._client.failed.connect(self._fail)
         self._loadRequested.connect(self._client.load)
         self._pauseRequested.connect(self._client.set_paused)
         self._seekRequested.connect(self._client.seek)
+        self._previewSeekRequested.connect(self._client.preview_seek)
         self._trackRequested.connect(self._client.select_track)
         self._sampleRequested.connect(self._client.sample)
         self._shutdownRequested.connect(self._client.shutdown)
@@ -461,6 +499,7 @@ class MpvVideoWidget(QOpenGLWidget):
         if self._closed:
             return
         self._api, self._handle = api, handle
+        self._startup_timeout.start()  # independent budget after the isolated probe
         if self._gl_ready:
             with _preserve_gl_context():
                 self.makeCurrent()
@@ -491,10 +530,12 @@ class MpvVideoWidget(QOpenGLWidget):
             params = (_RenderParam * 3)(
                 _RenderParam(1, C.cast(api_name, C.c_void_p)),
                 _RenderParam(2, _ptr(init)), _RenderParam(0, None))
+            record_event("mpv.render.create.begin")
             self._api.check(self._api.lib.mpv_render_context_create(
                 C.byref(self._render_context), self._handle, params))
             self._api.lib.mpv_render_context_set_update_callback(
                 self._render_context, self._update_callback, None)
+            record_event("mpv.render.create.end")
             self._loadRequested.emit()
         except Exception as error:
             QTimer.singleShot(0, lambda detail=str(error): self._fail(
@@ -578,9 +619,14 @@ class MpvVideoWidget(QOpenGLWidget):
             return
         # O sinal é emitido enquanto o Qt ainda usa seu contexto de composição.
         # A render API exige o contexto do MPV; devolve o anterior ao Qt depois.
-        with _preserve_gl_context():
-            self.makeCurrent()
-            self._api.lib.mpv_render_context_report_swap(self._render_context)
+        try:
+            with _preserve_gl_context():
+                self.makeCurrent()
+                self._api.lib.mpv_render_context_report_swap(self._render_context)
+        except Exception as error:
+            QTimer.singleShot(0, lambda detail=str(error): self._fail(
+                mtr("runtime_render_error", error=detail)))
+            return
         self._request_sample()
 
     @Slot()
@@ -588,6 +634,11 @@ class MpvVideoWidget(QOpenGLWidget):
         if self._closed:
             return
         self._loaded = True
+        # Startup and exact-frame navigation are different operations. The
+        # initial request may have been queued during the isolated probe.
+        self._startup_timeout.stop()
+        if self._request is not None:
+            self._frame_timeout.start()
         self.ready.emit()
         self._sample_timer.start()
 
@@ -604,11 +655,13 @@ class MpvVideoWidget(QOpenGLWidget):
         if self._closed or not self._loaded or self._sample_inflight:
             return
         self._sample_inflight = True
+        self._sample_timeout.start()
         self._sampleRequested.emit(self._render_serial, self._seek_token)
 
     @Slot(int, int, object, bool, bool, int, bool, bool)
     def _sample_ready(self, serial, token, pts, paused, seeking, ready_token,
                       eof=False, cache_paused=False):
+        self._sample_timeout.stop()
         self._sample_inflight = False
         if (self._closed or token != self._seek_token or seeking or ready_token != token
                 or serial <= self._seek_render_after):
@@ -616,6 +669,8 @@ class MpvVideoWidget(QOpenGLWidget):
         if pts is not None and math.isfinite(float(pts)):
             pts = float(pts)
             self._has_video_frame = True
+            if getattr(self, "_preview_seek_token", None) == token:
+                self._preview_seek_token = None
             self._startup_timeout.stop()
             frame_changed = self._last_pts != pts or self._transport_started_at is None
             self._last_pts = pts
@@ -667,7 +722,8 @@ class MpvVideoWidget(QOpenGLWidget):
         finally:
             self._capturing = False
         if image.isNull():
-            self._fail(mtr("runtime_render_error", error="framebuffer"))
+            self.cancel_frame_request()
+            self.frameUnavailable.emit(request.generation, mtr("runtime_render_error", error="framebuffer"))
             return
         image = _frame_without_render_margins(image, request.display_size)
         image = image.scaled(960, 540, Qt.AspectRatioMode.KeepAspectRatio,
@@ -692,7 +748,7 @@ class MpvVideoWidget(QOpenGLWidget):
         self._pauseRequested.emit(False)
 
     def pause(self):
-        if not self._closed:
+        if not self._closed and self._playing:
             self._playing = False
             self._transport_suspended = False
             self._pauseRequested.emit(True)
@@ -711,6 +767,23 @@ class MpvVideoWidget(QOpenGLWidget):
         self._transport_clock_paused = False
         self._transport_frozen = None
         self._seekRequested.emit(max(0.0, float(seconds)), self._seek_token)
+
+    def preview_seek_pending(self):
+        return self._preview_seek_token is not None
+
+    def preview_seek(self, seconds):
+        """At most one approximate seek in flight, with no frame capture."""
+        if (self._closed or self._failed or not self._loaded or self._playing
+                or self._preview_seek_token is not None):
+            return False
+        self.cancel_frame_request()
+        self._clear_paused_image()
+        self._seek_token += 1
+        self._seek_render_after = self._render_serial
+        self._last_pts = None
+        self._preview_seek_token = self._seek_token
+        self._previewSeekRequested.emit(max(0.0, float(seconds)), self._seek_token)
+        return True
 
     def current_time(self):
         """Confirmed video PTS; None during a seek or before the first frame."""
@@ -768,17 +841,47 @@ class MpvVideoWidget(QOpenGLWidget):
                                       max(1e-7, float(tolerance)), self._seek_token,
                                       self._render_serial, display_size)
         self._seekRequested.emit(self._request.target, self._seek_token)
-        self._frame_timeout.start()
+        if self._loaded:
+            self._frame_timeout.start()
 
     def cancel_frame_request(self):
+        self._preview_seek_token = None
         self._request = None
         self._frame_timeout.stop()
+
+    @Slot()
+    def _frame_timed_out(self):
+        request = self._request
+        if self._closed or self._failed or request is None:
+            return
+        record_event("mpv.frame.timeout", generation=request.generation,
+                     target=request.target, seek_token=request.seek_token, last_pts=self._last_pts)
+        self.cancel_frame_request()
+        # A healthy client may fail to confirm a single exact PTS. Do not
+        # destroy the video backend for this recoverable navigation failure.
+        self.frameUnavailable.emit(request.generation, mtr("runtime_frame_timeout"))
+
+    @Slot()
+    def _startup_failed(self):
+        if self._api is None:
+            block_mpv_runtime("client initialization timeout")
+        self._fail(mtr("runtime_frame_timeout"))
+
+    @Slot()
+    def _client_unresponsive(self):
+        if self._closed or self._failed or not self._sample_inflight:
+            return
+        block_mpv_runtime("client sample timeout")
+        self._fail(mtr("runtime_client_timeout"))
 
     @Slot(str)
     def _fail(self, error):
         if self._closed or self._failed:
             return
         self._failed = True
+        record_event("mpv.preview.failed", error=str(error))
+        self._sample_timeout.stop()
+        self._sample_timer.stop()
         self.cancel_frame_request()
         self._startup_timeout.stop()
         self.failed.emit(str(error))
@@ -798,12 +901,15 @@ class MpvVideoWidget(QOpenGLWidget):
         self.cancel_frame_request()
         self._startup_timeout.stop()
         self._sample_timer.stop()
+        self._sample_timeout.stop()
         if self._render_context.value:
             with _preserve_gl_context():
                 self.makeCurrent()
                 self._api.lib.mpv_render_context_set_update_callback(
                     self._render_context, _CALLBACK(), None)
+                record_event("mpv.render.free.begin")
                 self._api.lib.mpv_render_context_free(self._render_context)
+                record_event("mpv.render.free.end")
                 self._render_context = C.c_void_p()
         self._shutdownRequested.emit()
 

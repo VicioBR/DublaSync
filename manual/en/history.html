@@ -1,0 +1,22 @@
+<h1>History and restoration</h1>
+<p><img src="help-image:review-footer" width="820" alt="Footer with the Project, Restore, Undo, Redo and Synchronize controls"></p>
+<p>In the footer, <b>2</b> opens Restore, <b>3</b> is Undo and <b>4</b> is Redo.</p>
+<ul><li><a href="#history.undo">Undo</a></li><li><a href="#history.redo">Redo</a></li><li><a href="#history.restore">Restore checkpoints</a></li><li><a href="#history.segmented-restore">Restore correction in Segmented</a></li></ul>
+<h2><a name="history.undo"></a>Undo</h2>
+<p>Click <b>Undo</b> or press <kbd>Ctrl+Z</kbd> to go back one step. Recover a removed break, a previous fill mode or a correction before the last confirmed edit. Undo is unavailable at the beginning of the history or when an operation blocks review.</p>
+<p>Use <kbd>Esc</kbd> to discard an editor or drag preview. Confirming the cell or releasing the drag adds the change to history.</p>
+<h2><a name="history.redo"></a>Redo</h2>
+<p>Click <b>Redo</b> or use <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> to recover the next undone edit. If you confirm a new edit after Undo, history follows the new sequence.</p>
+<h2><a name="history.restore"></a>Restore checkpoints</h2>
+<p><img src="help-image:restore-temporal" width="244" alt="Restore menu in Temporal"></p>
+<p class="figure-caption">Temporal’s Restore menu with Current CheckPoint and All.</p>
+<p><img src="help-image:restore-segmented" width="320" alt="Restore menu in Segmented"></p>
+<p class="figure-caption">Segmented labels the restoration actions by detected point.</p>
+
+<p>Select a row and open <b>Restore</b>. Choose <b>Current CheckPoint</b> in Temporal or <b>Restore detected point</b> in Segmented. The default is <kbd>Ctrl+R</kbd>.</p>
+<p>Choose <b>All</b> in Temporal or <b>Restore all detected points</b> in Segmented or press <kbd>Ctrl+Shift+R</kbd>. Check the selections and recalculated values. Use <a href="#history.undo">Undo</a> to recover a manual break you removed.</p>
+<h2><a name="history.segmented-restore"></a>Restore correction in Segmented</h2>
+<p><img src="help-image:restore-correction" width="215" alt="Restore correction button in Segmented"></p>
+<p class="figure-caption">The button is in the Segmented review footer.</p>
+
+<p>Click <b>Restore correction</b> or use <kbd>Ctrl+Alt+R</kbd>. This recovers removed detected checkpoints one at a time in removal order, even with an empty table. Otherwise, it can restore the active row's correction. Check the offset and preview.</p>

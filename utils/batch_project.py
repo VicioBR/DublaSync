@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 
 from utils.app_paths import write_text_atomic
+from utils.resource_limits import PROJECT_MAX_BYTES, ResourceLimitError, check_size, read_bounded
 from utils.batch_project_texts import project_text as pt
 from utils.subtitles import SubtitleManager, tempo_to_float
 
@@ -22,7 +23,7 @@ PAIR_KEYS = (
     "reference", "dubbing", "subtitles", "subtitle_tracks", "analysis", "analysis_ok",
     "reference_duration", "reference_fps", "reference_index", "reference_has_video",
     "dubbed_duration", "dubbed_index", "dubbed_stream", "needs_speed", "factor_text",
-    "time_scale", "source_signatures",
+    "time_scale", "source_signatures", "auxiliary_index",
 )
 
 
@@ -39,6 +40,14 @@ def file_signature(path: str) -> dict | None:
         return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
     except OSError:
         return None
+
+
+def analysis_sources_current(pair: dict) -> bool:
+    """Confere as duas fontes contra as assinaturas capturadas durante a análise."""
+    expected = pair.get("source_signatures") or {}
+    paths = (pair.get("reference"), pair.get("dubbing"))
+    return all(path and expected.get(path) and file_signature(path) == expected[path]
+               for path in paths)
 
 
 def project_paths(state: dict) -> list[str]:
@@ -81,7 +90,12 @@ def make_project(state: dict) -> dict:
 def save_project(path: str | Path, state: dict) -> None:
     _validate_destination(path, state)
     document = make_project(state)
-    write_text_atomic(path, json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False))
+    payload = json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False)
+    try:
+        check_size(len(payload.encode("utf-8")), PROJECT_MAX_BYTES)
+    except ResourceLimitError as exc:
+        raise BatchProjectError(pt("too_large")) from exc
+    write_text_atomic(path, payload)
 
 
 def _finite(value, *, positive=False) -> bool:
@@ -142,6 +156,10 @@ def validate_project(document: dict) -> None:
                 raise ValueError
             if any(type(pair[key]) is not int or pair[key] < 0 for key in ("reference_index", "dubbed_index")):
                 raise ValueError
+            if "auxiliary_index" in pair:
+                auxiliary = pair["auxiliary_index"]
+                if type(auxiliary) is not int or auxiliary < 0 or auxiliary == pair["dubbed_index"]:
+                    raise ValueError
             if any(not _finite(pair[key], positive=True) for key in ("reference_duration", "dubbed_duration", "time_scale")):
                 raise ValueError
             if pair.get("reference_fps") is not None and not _finite(pair["reference_fps"], positive=True):
@@ -191,7 +209,9 @@ def _invalid_constant(_):
 
 def load_project(path: str | Path) -> dict:
     try:
-        document = json.loads(Path(path).read_text(encoding="utf-8-sig"), parse_constant=_invalid_constant)
+        document = json.loads(read_bounded(path, PROJECT_MAX_BYTES).decode("utf-8-sig"), parse_constant=_invalid_constant)
+    except ResourceLimitError as exc:
+        raise BatchProjectError(pt("too_large")) from exc
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise BatchProjectError(pt("invalid")) from exc
     validate_project(document)

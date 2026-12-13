@@ -20,6 +20,8 @@ from utils.core_logic import (
 )
 from utils.subtitles import PreparedSubtitle, SubtitleManager, tempo_to_float
 from utils.translations import tr
+from utils.export_errors import export_disk_full
+from ui.dialogs.analysis_message import visible_analysis_window
 from workers.audio_sync_worker import AudioSyncWorker
 from workers.tasks import FFmpegWorker
 from utils.translation_helpers import tr_or_fallback as _tr_temporal
@@ -68,10 +70,11 @@ class AudioSyncMixin:
 
     def _abrir_dialogo_fator(self, selected_filter: str) -> str:
         is_dark = getattr(self.view.result_label, 'is_dark', True)
+        analysis_result = self.analysis_result or {}
         dlg = SpeedFactorDialog(
-            initial_factor=self.analysis_result.get('speed_factor', 1.0),
-            detected_key=self.analysis_result.get('fps_match_key'),
-            detected_ok=self.analysis_result.get('min_error', 1.0) < 0.005,
+            initial_factor=analysis_result.get('speed_factor', 1.0),
+            detected_key=analysis_result.get('fps_match_key'),
+            detected_ok=analysis_result.get('min_error', 1.0) < 0.005,
             audio_dur=self.dubbed_dur,
             selected_filter=selected_filter,
             cli_callback=lambda tempo_str: self.get_cli_command(
@@ -85,8 +88,14 @@ class AudioSyncMixin:
             return None
         return dlg.get_factor()
 
-    def _audio_speed_only_finished(self, output_path: str):
+    def _audio_speed_only_finished(
+        self,
+        output_path: str,
+        *,
+        preserve_audio_only_action: bool = False,
+    ):
         self._retire_worker("ff_worker")
+        self._preserve_audio_only_on_cancel = False
         elapsed = time.time() - getattr(self, '_process_start_time', time.time())
         self._last_completed_time = format_elapsed_time(elapsed)
         self._last_completed_type = "audio_speed_only"
@@ -101,7 +110,7 @@ class AudioSyncMixin:
         self._console_end()
         self.reset_ui(
             status_text=tr("status_concluido_tempo").format(tempo=self._last_completed_time),
-            require_new_analysis=True,
+            require_new_analysis=not preserve_audio_only_action,
         )
         self.view.progress_bar.setValue(100)
         self._set_main_output_folder_path(output_path)
@@ -151,6 +160,9 @@ class AudioSyncMixin:
 
             dlg = AudioSyncOffsetDialog(offset_default_ms, self.dubbed_path, self.view, has_analysis=has_analysis)
             if not dlg.exec():
+                if getattr(dlg, "speed_only_requested", False):
+                    self._start_sync_audio_with_speed_correction(force_speed_only=True)
+                    return
                 self._exigir_nova_analise_apos_cancelamento()
                 return
             offset_ms = dlg.get_offset_ms()
@@ -195,20 +207,30 @@ class AudioSyncMixin:
             require_new_analysis=True,
         )
 
-    def _start_sync_audio_with_speed_correction(self):
-        dialog = FilterSelectionDialog(self.view, allow_speed_only=True)
+    def _start_sync_audio_with_speed_correction(self, *, force_speed_only: bool = False):
+        dialog = FilterSelectionDialog(
+            self.view,
+            allow_speed_only=True,
+            force_speed_only=force_speed_only,
+        )
         if not dialog.exec():
-            self._exigir_nova_analise_apos_cancelamento()
+            if not force_speed_only:
+                self._exigir_nova_analise_apos_cancelamento()
             return
         selected_filter = dialog.get_selected_filter()
 
         tempo_str = self._abrir_dialogo_fator(selected_filter)
         if tempo_str is None:
-            self._exigir_nova_analise_apos_cancelamento()
+            if not force_speed_only:
+                self._exigir_nova_analise_apos_cancelamento()
             return
 
         if dialog.is_speed_only():
-            self._start_audio_speed_only(selected_filter, tempo_str)
+            self._start_audio_speed_only(
+                selected_filter,
+                tempo_str,
+                preserve_audio_only_action=force_speed_only,
+            )
             return
 
         self._resetar_estado_processo()
@@ -231,7 +253,13 @@ class AudioSyncMixin:
         except Exception as e:
             self.operation_error(str(e))
 
-    def _start_audio_speed_only(self, selected_filter: str, tempo_str: str) -> None:
+    def _start_audio_speed_only(
+        self,
+        selected_filter: str,
+        tempo_str: str,
+        *,
+        preserve_audio_only_action: bool = False,
+    ) -> None:
         """Exporta a velocidade escolhida sem executar o fluxo de sincronia."""
         self._resetar_estado_processo()
         self._process_start_time = time.time()
@@ -243,7 +271,8 @@ class AudioSyncMixin:
             )
             out_name = self._check_and_get_output_path(desired) if desired else None
             if not out_name:
-                self._exigir_nova_analise_apos_cancelamento()
+                if not preserve_audio_only_action:
+                    self._exigir_nova_analise_apos_cancelamento()
                 return
             filter_str = self._build_speed_filter(selected_filter, tempo_str)
             cmd = self._build_audio_ffmpeg_cmd(self.dubbed_path, out_name, filter_str)
@@ -257,8 +286,16 @@ class AudioSyncMixin:
             self.ff_worker = FFmpegWorker(
                 cmd, self.dubbed_dur / tempo_to_float(tempo_str), out_name, tr("mkv_corrigindo"))
             self.ff_worker.progress.connect(self._callback_da_operacao_atual(self.update_progress))
-            self.ff_worker.finished.connect(self._callback_da_operacao_atual(self._audio_speed_only_finished))
+            self.ff_worker.finished.connect(
+                self._callback_da_operacao_atual(
+                    lambda path: self._audio_speed_only_finished(
+                        path,
+                        preserve_audio_only_action=preserve_audio_only_action,
+                    )
+                )
+            )
             self.ff_worker.error.connect(self._callback_da_operacao_atual(self.operation_error))
+            self._preserve_audio_only_on_cancel = preserve_audio_only_action
             self.ff_worker.start()
         except Exception as e:
             self.operation_error(str(e))
@@ -434,8 +471,8 @@ class AudioSyncMixin:
         self._pending_audio_subtitle_request = None
         self._limpar_sync_audio_temp()
         if hasattr(self, '_current_audio_sync_lines') and self._current_audio_sync_lines:
-            self._current_audio_sync_lines.append(f"[ERRO] {err}")
-            self.view.log_message(f"[ERRO] {err}")
+            self._current_audio_sync_lines.append(tr("log_erro").format(erro=err))
+            self.view.log_message(tr("log_erro").format(erro=err))
             self.save_sync_audio_log("\n".join(self._current_audio_sync_lines))
         self.operation_error(str(err))
 
@@ -718,8 +755,15 @@ class AudioSyncMixin:
 
         if result.message:
             self._log_mkvtoolnix(f"[MKVTOOLNIX] {result.message}")
-        self._log_mkvtoolnix(tr("log_mkvtoolnix_fallback"))
         request = getattr(self, "_active_mux_request", None)
+        if getattr(self, "_temporal_video_mux_active", False):
+            disk_full = export_disk_full(
+                "\n".join((result.message, result.details)), path=request[2] if request else None)
+            if disk_full is not None:
+                self.view.log_technical_message(f"[MKVTOOLNIX] Falha de armazenamento - {disk_full}")
+                self.operation_error(disk_full.notice(audio_only=False))
+                return
+        self._log_mkvtoolnix(tr("log_mkvtoolnix_fallback"))
         if not request:
             self.operation_error(result.message or tr("falha_operacao"))
             return
@@ -742,6 +786,9 @@ class AudioSyncMixin:
         self._console_line("step", tr("log_ffmpeg_mux_iniciando"))
         self._console_line("tech", " ".join(cmd))
         self.ff_worker = FFmpegWorker(cmd, self.guide_dur, out_name, tr("mkv_muxando"))
+        if getattr(self, "_temporal_video_mux_active", False):
+            self.ff_worker.export_audio_only = False
+            self.ff_worker.diagnostic.connect(self._callback_da_operacao_atual(self.view.log_technical_message))
         self.ff_worker.progress.connect(self._callback_da_operacao_atual(self.update_progress))
         self.ff_worker.finished.connect(self._callback_da_operacao_atual(self._sync_finished))
         self.ff_worker.error.connect(self._callback_da_operacao_atual(self.operation_error))
@@ -768,17 +815,19 @@ class AudioSyncMixin:
         ).format(arquivo=os.path.basename(output_path))
         self._console_line("ok", msg_ok)
         self._console_end()
+        analysis = getattr(self, "temporal_dialog", None) if getattr(self, "_temporal_video_mux_active", False) else None
+        notice = (tr("popup_sucesso"), tr("mkv_sucesso").format(caminho=output_path), output_path)
+        over_analysis = visible_analysis_window(analysis)
+        if over_analysis:
+            self._mostrar_sucesso_com_pasta(*notice, analysis_window=analysis)
         self.reset_ui(
             status_text=tr("status_concluido_tempo").format(tempo=self._last_completed_time),
             require_new_analysis=True,
         )
         self.view.progress_bar.setValue(100)
         self._set_main_output_folder_path(output_path)
-        self._mostrar_sucesso_com_pasta(
-            tr("popup_sucesso"),
-            tr("mkv_sucesso").format(caminho=output_path),
-            output_path
-        )
+        if not over_analysis:
+            self._mostrar_sucesso_com_pasta(*notice)
 
     def _limpar_audio_temp(self) -> None:
         path = getattr(self, '_corrected_audio', None)

@@ -8,24 +8,26 @@ from copy import deepcopy
 from collections import defaultdict
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal, QSignalBlocker
 from PySide6.QtGui import (
     QColor, QFontMetrics, QIcon, QPainter, QPalette, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
     QProgressBar, QPushButton, QSplitter, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ui.components import DragDropCard
+from ui.widgets.combo_option_delegate import COMBO_OPTION_HOVER_COLORS, ComboOptionOutlineDelegate
 from ui.widgets.theme_arrows import draw_theme_chevron
-from ui.widgets.batch_project_icons import project_action_icon
+from ui.widgets.batch_project_icons import project_action_icon, set_sync_action_icon
 from ui.styles import (
     configurar_barra_progresso,
     obter_estilo_btn_analyze, obter_estilo_btn_cancel, obter_estilo_btn_mux,
-    obter_estilo_btn_sync_audio, obter_estilo_btn_utilitario, tema_cobalto_ativo,
+    obter_estilo_btn_sync_audio, tema_cobalto_ativo,
+    obter_estilo_pressao_botao,
 )
 from utils.subtitles import SubtitleManager, SubtitleTrack, is_subtitle_path
 from utils.batch_project_texts import project_text as pt
@@ -143,48 +145,13 @@ class CheckableCellFocusDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
 
 
-class DubbingOptionDelegate(QStyledItemDelegate):
-    """Desenha um hover confiável em todas as opções do seletor."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._hover_background = QColor("#3b3427")
-        self._hover_border = QColor("#c9a968")
-        self._hover_text = QColor("#e7d9b8")
-
-    def set_hover_colors(self, background: str, border: str, text: str) -> None:
-        self._hover_background = QColor(background)
-        self._hover_border = QColor(border)
-        self._hover_text = QColor(text)
-
-    def paint(self, painter, option, index) -> None:
-        if not (option.state & QStyle.StateFlag.State_MouseOver):
-            super().paint(painter, option, index)
-            return
-
-        painter.save()
-        painter.fillRect(option.rect, self._hover_background)
-        painter.setPen(QPen(self._hover_border, 1))
-        painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
-        painter.restore()
-
-        text_option = QStyleOptionViewItem(option)
-        text_option.state &= ~(
-            QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver
-        )
-        text_option.palette.setColor(QPalette.ColorRole.Text, self._hover_text)
-        super().paint(painter, text_option, index)
-
-
 class DubbingComboBox(QComboBox):
     """Seletor integrado à célula, com indicador próximo ao texto."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._indicator_color = QColor("#9f947d")
-        self.view().setMouseTracking(True)
-        self.view().viewport().setMouseTracking(True)
-        self._option_delegate = DubbingOptionDelegate(self.view())
+        self._option_delegate = ComboOptionOutlineDelegate(self.view())
         self.view().setItemDelegate(self._option_delegate)
 
     def set_indicator_color(self, color: str) -> None:
@@ -486,6 +453,9 @@ class BatchSyncTab(QWidget):
         self.card_dubbings = DragDropCard(
             "", "", allow_multiple=True, file_filter_key="filtro_midia", icon_name="mic",
         )
+        self.auxiliary_checkbox = QCheckBox()
+        self.card_dubbings.layout().addWidget(self.auxiliary_checkbox, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.auxiliary_checkbox.toggled.connect(self._batch_auxiliary_changed)
         cards_layout.addWidget(self.card_references)
         cards_layout.addWidget(self.card_dubbings)
 
@@ -536,9 +506,7 @@ class BatchSyncTab(QWidget):
         self.progress_label.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        self.btn_output_folder = QPushButton()
-        self.btn_output_folder.setObjectName("btnOutputFolder")
-        self.btn_output_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_output_folder = self._project_button("folder-output")
         self.btn_output_folder.setVisible(False)
         self._output_folder_path = ""
         self.progress_bar = QProgressBar()
@@ -665,6 +633,8 @@ class BatchSyncTab(QWidget):
                 for track in tracks
             ] if tracks is not None else SubtitleManager.create_tracks(pair.get("subtitles", []))
             self._analysis_cache[pair["reference"]] = pair
+        with QSignalBlocker(self.auxiliary_checkbox):
+            self.auxiliary_checkbox.setChecked(any("auxiliary_index" in pair for pair in self._analysis_cache.values()))
         self._runtime_statuses = dict(state["statuses"])
         self._fps_labels = dict(state["fps_labels"])
         self._fps_required_references = set(state["fps_required"])
@@ -683,6 +653,7 @@ class BatchSyncTab(QWidget):
         hint = tr("batch_card_hint")
         self.card_references.set_texts(tr("batch_card_references"), hint)
         self.card_dubbings.set_texts(tr("batch_card_dubbings"), hint)
+        self.auxiliary_checkbox.setText(tr("aux_audio_reference"))
         self.pairing_table.setHorizontalHeaderLabels([
             "#", tr("batch_col_episode"),
             tr("batch_col_reference"), tr("batch_col_dubbing"),
@@ -821,12 +792,15 @@ class BatchSyncTab(QWidget):
         self.btn_sync_video.setStyleSheet(obter_estilo_btn_mux(is_dark))
         self.btn_sync_audio.setStyleSheet(obter_estilo_btn_sync_audio(is_dark))
         self.btn_cancel.setStyleSheet(obter_estilo_btn_cancel(is_dark))
-        self.btn_output_folder.setStyleSheet(obter_estilo_btn_utilitario(is_dark))
+        set_sync_action_icon(self.btn_analyze_sync, "analyze", is_dark)
+        set_sync_action_icon(self.btn_sync_video, "mux", is_dark)
+        set_sync_action_icon(self.btn_sync_audio, "sync_audio", is_dark)
+        set_sync_action_icon(self.btn_cancel, "cancel", is_dark)
         hover = "#122d2c" if cobalt else "#2c2c2e" if is_dark else "#f1e9db"
         focus = "#22c55e" if cobalt else "#c9a968" if is_dark else "#007acc"
         action_color = "#9aa8ba" if cobalt else "#e7d9b8" if is_dark else "#443b32"
         disabled_color = "#64748b" if cobalt else "#666666" if is_dark else "#a39483"
-        for button in (self.btn_open_project, self.btn_save_project, self.btn_export_report):
+        for button in (self.btn_output_folder, self.btn_open_project, self.btn_save_project, self.btn_export_report):
             button.setIcon(project_action_icon(button.property("projectActionIcon"), action_color, disabled_color))
             button.setStyleSheet(f"""
                 QPushButton#batchProjectButton {{
@@ -836,6 +810,7 @@ class BatchSyncTab(QWidget):
                 QPushButton#batchProjectButton:hover {{ background: {hover}; }}
                 QPushButton#batchProjectButton:focus {{ border-color: {focus}; }}
                 QPushButton#batchProjectButton:disabled {{ color: {disabled_color}; background: transparent; }}
+                {obter_estilo_pressao_botao("QPushButton#batchProjectButton", padding_vertical=1)}
             """)
         self._render_pairing_table()
 
@@ -1171,9 +1146,7 @@ class BatchSyncTab(QWidget):
             popup_border = "#202a3b"
             selection_background = "#15803d"
             selection_text = "#ffffff"
-            hover_background = "#122d2c"
-            hover_border = "#22c55e"
-            hover_text = "#ffffff"
+            hover_colors = COMBO_OPTION_HOVER_COLORS["cobalto"]
         elif self._is_dark:
             background = "#252526" if row % 2 == 0 else "#343436"
             text = "#e7d9b8"
@@ -1183,9 +1156,7 @@ class BatchSyncTab(QWidget):
             popup_border = "#665a43"
             selection_background = "#c9a968"
             selection_text = "#1e1e1e"
-            hover_background = "#3b3427"
-            hover_border = "#c9a968"
-            hover_text = "#e7d9b8"
+            hover_colors = COMBO_OPTION_HOVER_COLORS["escuro"]
         else:
             background = "#fffdf8" if row % 2 == 0 else "#f1e9db"
             text = "#443b32"
@@ -1195,14 +1166,12 @@ class BatchSyncTab(QWidget):
             popup_border = "#e5d9c7"
             selection_background = "#007acc"
             selection_text = "#ffffff"
-            hover_background = "#e6f3fb"
-            hover_border = "#007acc"
-            hover_text = "#443b32"
+            hover_colors = COMBO_OPTION_HOVER_COLORS["claro"]
 
         combo.setFrame(False)
         if isinstance(combo, DubbingComboBox):
             combo.set_indicator_color(indicator)
-            combo.set_hover_colors(hover_background, hover_border, hover_text)
+            combo.set_hover_colors(*hover_colors)
         combo.setStyleSheet(f"""
             QComboBox {{
                 background-color: {background};
@@ -1496,6 +1465,11 @@ class BatchSyncTab(QWidget):
         self._refresh_pairs()
         self._refresh_active_analysis()
 
+    def invalidate_stale_analysis(self, reference: str) -> None:
+        """Impede reutilizar a análise após mudança de uma fonte durante o lote."""
+        self._invalidate_reference_analysis(reference)
+        self._refresh_active_analysis()
+
     def _invalidate_reference_analysis(self, reference: str) -> None:
         """Descarta somente a análise cuja associação será substituída."""
         self._analysis_needed = True
@@ -1555,6 +1529,7 @@ class BatchSyncTab(QWidget):
             {
                 "reference": reference,
                 "dubbing": self._matches[reference],
+                **({"auxiliary_enabled": True} if self.auxiliary_checkbox.isChecked() else {}),
                 "subtitles": self._subtitles_by_dubbing.get(self._matches[reference], []),
                 "subtitle_tracks": SubtitleManager.create_tracks(
                     self._subtitles_by_dubbing.get(self._matches[reference], [])
@@ -1606,6 +1581,11 @@ class BatchSyncTab(QWidget):
             self.btn_sync_audio.setEnabled(False)
             self.btn_sync_video.setVisible(False)
             self.btn_sync_audio.setVisible(False)
+
+    def _batch_auxiliary_changed(self, checked):
+        self._invalidate_analysis()
+        self._refresh_active_analysis()
+        self._update_status()
 
     def set_analysis_results(self, pairs: list[dict]) -> None:
         self._analysis_needed = False

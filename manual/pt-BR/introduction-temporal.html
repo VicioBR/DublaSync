@@ -1,0 +1,19 @@
+<h1>Análise Temporal</h1>
+<p><img src="help-image:temporal-chart" width="870" alt="Gráfico de sincronização da Temporal"></p>
+<p class="figure-caption">Os pontos do gráfico mostram como o atraso medido muda ao longo da referência.</p>
+
+<p>A Análise Temporal compara trechos de áudio distribuídos ao longo da mídia. Ela mede a defasagem em pontos onde encontra correspondência entre a referência e a dublagem. Esses pontos de medição são chamados de âncoras. Quando a diferença muda de um nível para outro, a análise pode indicar uma transição para revisão.</p>
+
+<h2>Quando começar pela Temporal</h2>
+<p>Use essa análise para descobrir em que parte do vídeo ou do áudio a dublagem se afasta da referência. Ela abre diretamente pelo Sincronizador com os dois arquivos carregados, inclusive quando a referência contém somente áudio.</p>
+
+<h2>Como ler o primeiro resultado</h2>
+<ol>
+  <li>Abra o <b>Gráfico de sincronização</b> para ver como as medições se distribuem no tempo.</li>
+  <li>Se a tabela contiver checkpoints, selecione um e confira a região indicada no player e nas waveforms. Escute um trecho antes e outro depois do ponto para distinguir um atraso constante de uma quebra.</li>
+  <li>Se aparecer <b>Nenhuma quebra de sincronia detectada</b>, compare a escuta em mais de uma parte da mídia. Pode haver um ajuste inicial mesmo com a tabela vazia.</li>
+</ol>
+<p>Abra o <b>Log de Eventos</b> na janela principal para consultar a confiança, a quantidade de âncoras e o total de transições. Quando a janela informa que a correção automática está indisponível, use o gráfico e a escuta para conferir o diagnóstico. Os controles liberados dependem do resultado obtido.</p>
+
+<p><a href="help:getting-started.analysis">Iniciar e conferir a análise</a></p>
+<p><a href="help:introduction.segmented">Conhecer a Análise Segmentada</a></p>

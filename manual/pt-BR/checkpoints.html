@@ -1,0 +1,60 @@
+<h1>Tabela de checkpoints</h1>
+<p>Use a tabela para localizar as quebras, decidir quais entram no plano de revisão e conferir a emenda na <b>Dublagem ajustada</b>. O <b>Áudio original</b> serve de referência para a escuta.</p>
+
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Consultar a tabela</b></p>
+  <ul>
+    <li><a href="#checkpoints.overview">Exibir a tabela e selecionar uma linha</a></li>
+    <li><a href="#checkpoints.number">Nº e marcação Manual</a></li>
+    <li><a href="#checkpoints.enabled">Marcar ou desmarcar checkpoints</a></li>
+    <li><a href="#checkpoints.remove">Remover uma quebra</a></li>
+    <li><a href="#checkpoints.dub-cut">Corte na dublagem</a></li>
+    <li><a href="#checkpoints.table-gestures">Gestos na tabela</a></li>
+    <li><a href="#checkpoints.columns">Redimensionar colunas</a></li>
+  </ul>
+  <p><a href="help:checkpoints.reference-time">Editar valores e conferir resultados</a> | <a href="help:checkpoints.temporal-loop">Consultar as colunas específicas de cada análise</a></p>
+</td></tr></table>
+
+<h2><a name="checkpoints.overview"></a>Exibir a tabela e selecionar uma linha</h2>
+<p><img src="help-image:checkpoints" width="820" alt="Tabela de checkpoints da Análise Segmentada com quatro colunas destacadas"></p>
+<ol><li>Número do checkpoint.</li><li>Vídeo referência.</li><li>Correção em milissegundos.</li><li>Sincronia do trecho.</li></ol>
+
+<p>Clique em <b>CheckPoints</b> para mostrar ou recolher a tabela. O número entre parênteses indica o total de linhas, incluindo as desmarcadas. O atalho padrão é <kbd>C</kbd>.</p>
+<p>A revisão pode posicionar o player em um checkpoint automaticamente. Clique na linha quando quiser selecioná-la para uma ação como <b>Remover quebra</b> pelo teclado. A caixa de marcação indica se o ponto entra no plano. O player pode estar posicionado em uma linha desmarcada, e a linha selecionada pode ter um destaque discreto na Segmentada.</p>
+<p>Use <kbd>Alt+←</kbd> ou <kbd>Alt+→</kbd> para ir ao checkpoint anterior ou seguinte. Se o resultado abrir apenas para consulta, ou se a revisão estiver processando um ajuste, os controles de edição podem ficar indisponíveis.</p>
+
+<h2><a name="checkpoints.number"></a>Nº e marcação Manual</h2>
+<p><img src="help-image:checkpoint-actions" width="154" alt="Número, botão de excluir e marca de ativação de cada checkpoint"></p>
+<p class="figure-caption">As três primeiras colunas identificam, removem e ativam cada checkpoint.</p>
+<p>A coluna <b>Nº</b> identifica a linha pelo mesmo número do bloco vermelho na waveform. Um asterisco, como em <b>3*</b>, identifica um checkpoint inserido manualmente. A tabela renumera as linhas e os blocos depois que você remove ou insere uma quebra.</p>
+<p>Clique em <b>Nº</b> para voltar ao tempo do checkpoint, inclusive quando a linha já estiver ativa. Use os <a href="help:waveforms.markers">marcadores das waveforms</a> para conferir a posição do bloco.</p>
+
+<h2><a name="checkpoints.enabled"></a>Marcar ou desmarcar checkpoints</h2>
+<p><img src="help-image:restore-temporal" width="244" alt="Menu Restaurar da Temporal com Desmarcar todos"></p>
+<p class="figure-caption">As ações de marcação geral ficam no menu Restaurar.</p>
+
+<p>Clique na caixa da linha sob o ícone de ligar/desligar. Uma linha marcada entra no plano de revisão. Desmarque para ouvir a prévia sem a correção daquele ponto, mantendo a linha na tabela para voltar a usá-la. Você também pode selecionar a linha e usar <kbd>Ctrl+Espaço</kbd>.</p>
+<p>Para alterar todas as marcas, abra <b>Restaurar</b> e escolha <b>Marcar todos</b> ou <b>Desmarcar todos</b>. O atalho padrão <kbd>Ctrl+Shift+A</kbd> alterna a marcação geral. Aguarde o fim do processamento se as caixas estiverem bloqueadas.</p>
+
+<h2><a name="checkpoints.remove"></a>Remover uma quebra</h2>
+<p>Na coluna com a lixeira, clique no botão <b>×</b> da linha. Também é possível selecionar a linha e pressionar <kbd>Del</kbd>. O botão da célula funciona inclusive em uma linha desmarcada, quando a revisão permite edição.</p>
+<p>A remoção retira a quebra do plano. Confira as linhas seguintes e ouça a emenda, pois o plano pode recalcular valores vizinhos para preservar a sincronia dos próximos pontos marcados. Use <b>Desfazer</b> ou <kbd>Ctrl+Z</kbd> para recuperar a última remoção, seja de um ponto detectado ou manual.</p>
+<p>Na Segmentada, <b>Restaurar correção</b> também recupera checkpoints detectados que foram removidos, um por vez, pela ordem em que foram removidos. Para recuperar uma quebra manual pelo histórico, use <b>Desfazer</b>.</p>
+
+<h2><a name="checkpoints.dub-cut"></a>Corte na dublagem</h2>
+<p>Mostra o instante na dublagem onde o plano posiciona a emenda. O cálculo usa o tempo escolhido em <b>Vídeo referência</b> e os ajustes acumulados do plano, por isso os dois horários podem diferir.</p>
+<p>Na revisão integrada, edite <a href="help:checkpoints.reference-time">Vídeo referência</a> para mudar o ponto e confira o novo corte na <a href="help:waveforms.adjusted">waveform da Dublagem ajustada</a>.</p>
+
+<h2><a name="checkpoints.table-gestures"></a>Gestos na tabela</h2>
+<table width="100%" cellspacing="0" cellpadding="6" border="1">
+  <tr><th>Gesto</th><th>Resultado</th></tr>
+  <tr><td>Clique esquerdo</td><td>Seleciona a linha ou aciona o controle da célula. Em <b>Nº</b>, volta ao tempo do checkpoint.</td></tr>
+  <tr><td>Duplo clique esquerdo em um valor editável</td><td>Abre o editor da célula. Use em <b>Vídeo referência</b>, <b>Correção</b> ou <b>Mover áudio</b> quando o valor estiver disponível.</td></tr>
+  <tr><td>Duplo clique esquerdo em uma coluna de navegação</td><td>Posiciona o player e centraliza as waveforms com o zoom atual. Na Segmentada, <b>Nº</b>, <b>Trecho</b>, <b>Quebra detectada</b>, <b>Corte na dublagem</b> e <b>Defasagem</b> levam ao tempo da quebra detectada, quando conhecido.</td></tr>
+  <tr><td>Duplo clique direito</td><td>Em <b>Correção</b>, retorna ao valor de abertura. Na <b>Defasagem</b> de um checkpoint manual elegível, recupera a defasagem inicial desse ponto. Em <b>Mover áudio</b>, zera o deslocamento do intervalo escolhido. Em outras células da linha selecionada, pode acionar a restauração do ponto.</td></tr>
+</table>
+<p>Os atalhos deste capítulo são os padrões. Para consultar ou alterar a configuração, abra <b>Configurações</b> e acesse <b>Atalhos de teclado</b>.</p>
+
+<h2><a name="checkpoints.columns"></a>Redimensionar colunas</h2>
+<p>Arraste a divisão entre os títulos no cabeçalho para ajustar a largura. Dê um duplo clique na divisão para ajustar uma coluna ao conteúdo ou clique com o botão direito no cabeçalho e escolha <b>Redimensionar colunas</b> para aplicar o ajuste geral.</p>
+<p>As colunas de ícones e de numeração têm largura fixa. O DublaSync guarda os ajustes de largura separadamente para cada análise. Use a rolagem horizontal se alguma coluna ficar fora da área visível.</p>

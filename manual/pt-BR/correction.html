@@ -1,0 +1,87 @@
+<h1>Correção de sincronia</h1>
+<p>Escolha a emenda pelo vídeo ou pelas waveforms. Depois ajuste a posição ou a quantidade de tempo da quebra e escute os dois lados da transição.</p>
+
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <ul>
+    <li><a href="#correction.scope">Alcance de uma correção</a></li>
+    <li><a href="#correction.red-block">Arrastar o bloco vermelho</a></li>
+    <li><a href="#correction.block-reset">Restaurar posição ou correção</a></li>
+    <li><a href="#correction.scissors">Ler as tesouras</a></li>
+    <li><a href="#correction.insert-break">Inserir quebra</a></li>
+    <li><a href="#correction.fill">Preencher tempo acrescentado</a></li>
+    <li><a href="#smart-sync.execute">Executar o SmartSync</a></li>
+    <li><a href="#smart-sync.status">Ler o resultado do SmartSync</a></li>
+    <li><a href="#smart-sync.limits">Entender os limites do SmartSync</a></li>
+  </ul>
+</td></tr></table>
+
+<h2><a name="correction.scope"></a>Alcance de uma correção</h2>
+<p>Quebras, cortes e correções atuam na faixa <b>Dublagem ajustada</b>. Use o <b>Áudio original</b> como referência de posição e escuta.</p>
+<p>Uma correção positiva acrescenta tempo na emenda e atrasa a dublagem. Uma correção negativa retira tempo e adianta a dublagem. Em uma linha marcada, a edição normalmente vale até o próximo checkpoint marcado ou até o fim. O plano pode compensar o ajuste na emenda seguinte para manter a sincronia que já existia depois dela.</p>
+<p>Compare as duas faixas perto da quebra. Confira também a linha seguinte na <a href="help:checkpoints.correction">coluna Correção</a> e ouça a prévia após a emenda de compensação.</p>
+
+<h2><a name="correction.red-block"></a>Arrastar o bloco vermelho</h2>
+<p><img src="help-image:red-block" width="820" alt="Bloco vermelho de checkpoint com alça e borda destacadas"></p>
+<ol><li>Bolinha para mover o checkpoint.</li><li>Borda direita para editar a correção.</li></ol>
+
+<p>Abra as waveforms e localize o número do checkpoint na <b>Dublagem ajustada</b>. A bolinha no alto do marcador indica o ponto que pode ser movido. Desative o <a href="help:player.loop">Loop do player</a> e confira se a linha está marcada e pode ser editada.</p>
+<table width="100%" cellspacing="0" cellpadding="6" border="1">
+  <tr><th>Marcador</th><th>Mover a posição da quebra</th><th>Alterar a correção</th></tr>
+  <tr><td>Bloco com tempo acrescentado</td><td>Arraste o corpo do bloco ou a bolinha da borda esquerda.</td><td>Arraste a borda direita. Para a esquerda, a dublagem adianta. Para a direita, atrasa.</td></tr>
+  <tr><td>Quebra negativa com uma única linha</td><td>Arraste a bolinha no alto ou segure <kbd>Ctrl</kbd> e arraste a linha.</td><td>Arraste a linha abaixo da bolinha.</td></tr>
+</table>
+<p>Solte para confirmar. Durante um arraste, pressione <kbd>Esc</kbd> para cancelar. Amplie a região se as bordas estiverem muito juntas. Use o <a href="help:player.pause-magnet">Ímã de pausas</a> para encaixar a posição da emenda em uma pausa próxima.</p>
+
+<h2><a name="correction.block-reset"></a>Restaurar posição ou correção</h2>
+<p>Em um bloco positivo que pode ser editado, dê um <b>duplo clique esquerdo</b> dentro do bloco para retornar à posição anterior ao primeiro arraste da quebra. Dê um <b>duplo clique direito</b> no corpo para restaurar o valor de <b>Correção</b> da abertura da revisão ou da criação do ponto manual.</p>
+<p>Para restaurar apenas o valor pela tabela, use o duplo clique direito na <a href="help:checkpoints.table-gestures">célula Correção</a>. Use <b>Desfazer</b> se quiser voltar um passo no histórico.</p>
+
+<h2><a name="correction.scissors"></a>Ler as tesouras</h2>
+<p><img src="help-image:negative-checkpoint" width="280" alt="Tesoura rosa junto de um checkpoint negativo"></p>
+<p class="figure-caption">A tesoura rosa acompanha o corte do checkpoint na faixa Dublagem ajustada.</p>
+
+<p>Na Dublagem ajustada, passe o ponteiro pelo ícone para ver a duração em milissegundos. A tesoura <b>rosa</b> acompanha uma correção negativa de checkpoint. A <b>laranja</b> mostra duração retirada por <a href="help:move-audio">Mover áudio</a>.</p>
+<p>Quando os dois tipos estiverem na área visível, aparecem em alturas diferentes da waveform. Use <a href="help:waveforms.zoom">Zoom</a> para distinguir marcas acumuladas perto do mesmo instante.</p>
+
+<h2><a name="correction.insert-break"></a>Inserir quebra</h2>
+<p><img src="help-image:insert-break" width="426" alt="Diálogo Inserir quebra com campo em milissegundos, incrementos e opção Aplicar até o fim"></p>
+
+<ol>
+  <li>Posicione a <a href="help:waveforms.needle">agulha principal</a> no instante desejado. Clique em <b>Inserir quebra</b> ou pressione <kbd>Ctrl+B</kbd>.</li>
+  <li>Confira a posição e digite a correção em milissegundos inteiros. As setas avançam de 1 em 1 ms entre -10 e 10 ms e de 10 em 10 ms fora dessa faixa. Fora da faixa, se o valor ainda não for múltiplo de 10, o primeiro clique em qualquer seta arredonda para o múltiplo mais próximo. Por exemplo, 13 vira 10 ms e 17 vira 20 ms. Em caso de empate, como em 15 ms, a seta para cima escolhe 20 e a seta para baixo escolhe 10. Os botões <b>50 ms</b>, <b>100 ms</b> e <b>1000 ms</b> aumentam a magnitude do valor e respeitam o sinal já digitado. Digite <b>0 ms</b> para marcar o limite entre trechos e deixar a duração intacta.</li>
+  <li>Deixe <b>Aplicar até o fim</b> desmarcado para compensar a mudança no próximo checkpoint ativo, quando houver. Marque para que o deslocamento adicional continue até o fim da dublagem e se some às correções seguintes.</li>
+  <li>Confira a prévia na waveform ajustada e clique em <b>OK</b>. Use <b>Cancelar</b> ou <kbd>Esc</kbd> para sair sem criar a linha.</li>
+</ol>
+<p>Se aparecer um aviso de posição ou duração, escolha uma posição livre entre as quebras e um valor que caiba no intervalo. Um checkpoint de <b>0 ms</b> pode delimitar uma área para análise com <a href="#smart-sync.execute">SmartSync</a>.</p>
+
+<h2><a name="correction.fill"></a>Preencher tempo acrescentado</h2>
+<p>Na Temporal, use <a href="help:checkpoints.temporal-loop">Loop da tabela</a> para escolher entre silêncio e repetição local. Na Segmentada, use <a href="help:checkpoints.segmented-fill">Preencher</a> para escolher <b>Auto</b>, <b>Silêncio</b> ou <b>Loop</b>.</p>
+<p>Se o bloco mostrar <b>Atualizando preenchimento</b>, aguarde a atualização da waveform da Dublagem ajustada. Depois use <a href="help:player.audio">Dublagem ajustada</a> no player e ouça a transição antes e depois da emenda.</p>
+
+<h2><a name="smart-sync.execute"></a>Executar o SmartSync</h2>
+<p><img src="help-image:smartsync-row" width="300" alt="Colunas Sincronia, SmartSync e Preencher da Segmentada"></p>
+<p class="figure-caption">A varinha fica na coluna SmartSync, na linha do checkpoint que inicia o trecho.</p>
+
+<ol>
+  <li>Marque o checkpoint que inicia o trecho e clique na varinha da coluna <b>SmartSync</b>. O intervalo vai daquele ponto ao próximo checkpoint marcado ou ao fim.</li>
+  <li>Para analisar desde zero, use a varinha ao lado de <b>Trecho inicial</b>. Com a tabela sem checkpoints marcados, o controle se chama <b>Áudio inteiro</b>. Se houver um ponto marcado em zero, use a varinha da própria linha.</li>
+  <li>Aguarde a comparação entre o áudio original e a dublagem. O resultado pode confirmar a sincronia, corrigir a Dublagem ajustada ou indicar por que o ajuste ficou inconclusivo.</li>
+</ol>
+<p>Depois de uma correção, escute o trecho e a transição seguinte. O ajuste entra no histórico e pode ser revertido com <b>Desfazer</b>.</p>
+
+<h2><a name="smart-sync.status"></a>Ler o resultado do SmartSync</h2>
+<p><img src="help-image:smartsync-running" width="85" alt="Ícone azul do SmartSync durante o cálculo"></p>
+<p class="figure-caption">O ícone azul animado indica que a comparação das faixas está em andamento.</p>
+
+<ul>
+  <li><b>Azul animado.</b> Comparação em andamento. Clique na mesma varinha para cancelar.</li>
+  <li><b>Verde.</b> Sincronia confirmada ou correção aplicada. Leia a dica para saber qual foi o resultado.</li>
+  <li><b>Amarelo.</b> Resultado inconclusivo. Consulte o motivo antes de repetir a análise.</li>
+  <li><b>Vermelho.</b> Erro de análise ou de aplicação. Consulte os detalhes exibidos.</li>
+</ul>
+<p>Passe o ponteiro pela varinha para ver os limites do intervalo, o motivo do resultado e os valores disponíveis de delay anterior, estimado ou novo. Nas duas análises, a dica da coluna <a href="help:checkpoints.sync">Sincronia</a> reúne a avaliação do trecho e o diagnóstico do SmartSync, quando disponível.</p>
+
+<h2><a name="smart-sync.limits"></a>Entender os limites do SmartSync</h2>
+<p>A revisão precisa permitir ajustes e o intervalo precisa estar disponível. Uma mudança no plano enquanto o SmartSync calcula, inclusive ligar ou desligar <b>Mover áudio</b>, pode invalidar o resultado. Nesse caso, execute novamente com o estado desejado.</p>
+<p>Poucos sons em comum, várias estimativas plausíveis ou uma mudança de sincronia dentro do próprio intervalo podem impedir uma correção confiável. Se a dica indicar uma possível quebra interna e informar o horário, escute os dois lados desse instante. Uma quebra manual permite revisar os intervalos separadamente.</p>
+<p>Antes de aplicar um ajuste, o SmartSync verifica se os trechos vizinhos mantêm o alinhamento e se a junção pode causar uma descontinuidade. Com <b>Mover áudio</b> ligado, o ajuste respeita os limites desse modo. Com o modo desligado, usa a correção do checkpoint ou o atraso inicial da faixa, conforme o intervalo.</p>

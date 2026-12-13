@@ -1,0 +1,33 @@
+<h1>Files, tracks, and subtitles</h1>
+<p>Choose tracks from the same cut of the material. DublaSync uses the reference as the comparison timeline and applies corrections to the dub.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>On this page</b></p>
+  <p><a href="#media-inputs.tracks">Reference and Dubbing</a></p>
+  <p><a href="#media-inputs.subtitles">Load and synchronize subtitles</a></p>
+  <p><a href="#media-inputs.auxiliary">Auxiliary audio track</a></p>
+</td></tr></table>
+
+<h2><a name="media-inputs.tracks"></a>Reference and Dubbing</h2>
+<p>Click each card or drop the file onto it. Both files need a readable audio track. An audio-only reference supports the standard analysis and Temporal review. Use a reference with video for Segmented Analysis and synchronized video output.</p>
+<p>For files with multiple tracks, the picker shows language, codec, channels, and title. Choose the guide audio in the first file and the track you want in the output in the second. Check for titles such as commentary or audio description, since two tracks may have the same language. Closing the picker without confirming uses the first track. Load the file again to change tracks. Right-double-click a card to clear it.</p>
+<p><a href="help:getting-started.sources">See the track picker and the initial workflow</a></p>
+
+<h2><a name="media-inputs.subtitles"></a>Load and synchronize subtitles</h2>
+<ol>
+  <li>Load media and external subtitles together on the card, or add the subtitles after the media is loaded. Supported types include SRT, VTT, ASS, SSA, SUP, and VobSub. Keep the matching IDX and SUB files together for VobSub.</li>
+  <li>Use the <b>Reference</b> card for subtitles that match the guide. They can provide alignment evidence. Use <b>Dubbing</b> for subtitles timed to the audio that will be adjusted.</li>
+  <li>Check the subtitle count on the card and run the analysis. Synchronized video prepares external Dubbing subtitles with the timing changes that apply to the output. When an audio output workflow offers to export adjusted subtitles, confirm the option to write separate subtitle files.</li>
+</ol>
+<p>For example, if dubbed dialogue and its subtitle match each other but both arrive late against the guide, put the subtitle on the Dubbing card. Check both in the output. Subtitles from a different cut can diverge in the same way as an audio track from a different cut.</p>
+
+<h2><a name="media-inputs.auxiliary"></a>Auxiliary audio track</h2>
+<p><img src="help-image:app-auxiliary" width="640" alt="Auxiliary track controls marked at the checkbox, track selector, and status"></p>
+<p class="figure-caption">The Dubbing card can offer a second track to support the analysis.</p>
+<ol>
+  <li>Enable <b>Auxiliary audio track</b> when the Dubbing media has another track with material comparable to the guide. One example is the original-language track bundled with the dub.</li>
+  <li>Check the suggested track in the selector or choose another. For two tracks, the remaining one can be selected automatically. When more options are available, check the language and title before choosing. Use <b>Continue without auxiliary audio</b> to analyze with the main dubbed track alone.</li>
+  <li>Read the status below the selector. <b>Available</b> means a candidate track exists. <b>In use</b> means the analysis accepted the auxiliary evidence. If alignment is incompatible or inconclusive, check the cuts or continue without auxiliary audio.</li>
+</ol>
+<p>The auxiliary track provides evidence. The track selected as Dubbing receives the corrections and goes into the output.</p>
+
+<p><a href="help:synchronizer">Analyze the pair and choose an output</a></p>

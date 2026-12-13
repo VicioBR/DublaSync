@@ -1,0 +1,26 @@
+<h1>Lip-Sync and Event Log</h1>
+<p>Use <b>Lip-Sync</b> as a reference for human perception. During an operation, open the <b>Event Log</b> to follow processing and check the result.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>On this page</b></p>
+  <p><a href="#diagnostics.lipsync">Consult Lip-Sync thresholds</a></p>
+  <p><a href="#diagnostics.log">Read the Event Log and saved history</a></p>
+</td></tr></table>
+
+<h2><a name="diagnostics.lipsync"></a>Consult Lip-Sync thresholds</h2>
+<p><img src="help-image:app-lipsync" width="885" alt="Lip-Sync tab with guidance on audio lead and lag and tables of perception thresholds"></p>
+<p class="figure-caption">The tab groups a perception table and a post-production quality table.</p>
+<ol>
+  <li>Open <b>Lip-Sync</b> to consult the values. The tab’s perception section gives approximate thresholds of -45 ms for audio that leads the picture and +125 ms for audio that lags. Consider the direction of the offset when comparing a result with the table.</li>
+  <li>Scroll to the post-production table to compare the scale of a measured deviation in milliseconds. For example, speech that is 30 ms early warrants a different check from a delay that grows with every scene.</li>
+  <li>Return to the analysis and compare speech against a clear visual event. Use the <a href="help:player.audio">review player</a> and apply edits to <b>Adjusted dub</b> only. The tab’s thresholds are for reference. Detection limits are controlled separately in <a href="help:settings.analysis">Settings</a>.</li>
+</ol>
+
+<h2><a name="diagnostics.log"></a>Read the Event Log and saved history</h2>
+<p><img src="help-image:app-log" width="1050" alt="Event Log with callouts on Open SyncLog folder and Open saved history"></p>
+<p class="figure-caption">The log follows the current session, and the footer gives access to history on disk.</p>
+<ol>
+  <li><b>Open SyncLog folder</b> opens the history directory when available.</li>
+  <li><b>Open saved history</b> opens the history file when content has been saved. The footer shows whether history is available or a write error occurred.</li>
+</ol>
+<p>When an export fails, locate the operation by file name and check the last reported step. Identify whether the failure occurred while reading sources, finding an alignment, preparing output, or writing it. In a batch, locate the item’s entry to see which other items finished.</p>
+<p>Saved history follows the retention policy in <a href="help:settings.storage">Storage and cache</a>. To keep a diagnostic from a particular operation before clearing the log, copy the relevant entry.</p>

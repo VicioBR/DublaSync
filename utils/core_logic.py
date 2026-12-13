@@ -1,5 +1,7 @@
 import subprocess
 import json
+import math
+from fractions import Fraction
 import os
 import tempfile
 import re
@@ -65,14 +67,38 @@ def check_rubberband_available() -> bool:
     return bool(re.search(r'\brubberband\b', result.stdout))
 
 
-def get_file_info(filepath: str) -> Tuple[Optional[float], Optional[float], Dict[str, Any], List[Dict]]:
+def get_file_info(filepath: str, *, cancel_check=None) -> Tuple[Optional[float], Optional[float], Dict[str, Any], List[Dict]]:
     """Extrai informações do arquivo via FFprobe."""
     if not os.path.exists(filepath):
         raise FileNotFoundError(tr("media_file_not_found"))
     cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filepath]
-    result = run_ffmpeg_subprocess(cmd)
-    data = json.loads(result.stdout)
-    duration = float(data.get('format', {}).get('duration', 0))
+    result = (run_ffmpeg_subprocess(cmd, cancel_check=cancel_check) if cancel_check is not None
+              else run_ffmpeg_subprocess(cmd))
+    return parse_file_info(json.loads(result.stdout))
+
+
+def _positive_duration(value):
+    """Return a finite positive duration or zero for unavailable metadata."""
+    try:
+        duration = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return duration if math.isfinite(duration) and duration > 0 else 0.0
+
+
+def _stream_duration(stream):
+    duration = _positive_duration(stream.get("duration"))
+    if duration:
+        return duration
+    try:
+        return _positive_duration(int(stream["duration_ts"]) * Fraction(stream["time_base"]))
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return 0.0
+
+
+def parse_file_info(data: dict):
+    """Extract metadata, falling back to audio-stream duration for audio-only files."""
+    duration = _positive_duration(data.get('format', {}).get('duration'))
     fps = None
     audio_streams = []
     for stream in data.get('streams', []):
@@ -83,6 +109,10 @@ def get_file_info(filepath: str) -> Tuple[Optional[float], Optional[float], Dict
                     fps = candidate_fps
         elif stream.get('codec_type') == 'audio':
             audio_streams.append(stream)
+    if not duration and not any(s.get('codec_type') == 'video' for s in data.get('streams', [])):
+        # Raw DTS and other elementary audio streams may lack container duration.
+        # Never estimate from file size/bitrate: VBR and DTS extensions make it unreliable.
+        duration = max((_stream_duration(stream) for stream in audio_streams), default=0.0)
     return duration, fps, data, audio_streams
 
 
@@ -105,8 +135,8 @@ def format_elapsed_time(seconds: float) -> str:
 
 def extract_audio_chunk(filepath: str, outpath: str, start_time: float = 0.0,
                         duration: float = 360.0, audio_idx: int = 0,
-                        cancel_check=None) -> None:
-    """Extrai trecho de áudio em PCM (mono, 8 kHz).
+                        cancel_check=None, *, channels: int = 1) -> None:
+    """Extrai trecho de áudio em PCM a 8 kHz, em mono por padrão.
 
     CORREÇÃO: agora captura a saída do FFmpeg e valida que o WAV resultante
     não ficou vazio. Se algo falhar, lança RuntimeError com mensagem clara,
@@ -115,7 +145,7 @@ def extract_audio_chunk(filepath: str, outpath: str, start_time: float = 0.0,
     cmd = [
         'ffmpeg', '-y', '-v', 'error', '-ss', f'{start_time:.3f}', '-i', filepath,
         '-map', f'0:a:{audio_idx}',
-        '-t', f'{duration:.3f}', '-ac', '1', '-ar', '8000', '-c:a', 'pcm_s16le', outpath
+        '-t', f'{duration:.3f}', '-ac', str(channels), '-ar', '8000', '-c:a', 'pcm_s16le', outpath
     ]
     try:
         run_ffmpeg_subprocess(cmd, capture=True, timeout=120, cancel_check=cancel_check)
@@ -249,21 +279,34 @@ def calculate_sync_offset_detail(ref_path: str, target_path: str, start_ref: flo
                                  start_target: float = 0.0,
                                  duration_ref: float = 360.0, duration_target: float = 360.0,
                                  ref_audio_idx: int = 0, target_audio_idx: int = 0,
-                                 cancel_check=None,
+                                 cancel_check=None, *, extraction_profile=None, alignment_evidence_cb=None,
+                                 reference_time_scale: float = 1.0,
                                  ) -> Tuple[float, float, float]:
     """Correlação cruzada com métricas de qualidade.
     Retorna (offset_segundos, peak_ratio, energia_rms)."""
     with tempfile.TemporaryDirectory() as temp_dir:
         ref_wav = os.path.join(temp_dir, "ref.wav")
         target_wav = os.path.join(temp_dir, "target.wav")
-        extract_audio_chunk(
-            ref_path, ref_wav, start_ref, duration_ref, ref_audio_idx,
-            cancel_check=cancel_check,
-        )
-        extract_audio_chunk(
-            target_path, target_wav, start_target, duration_target, target_audio_idx,
-            cancel_check=cancel_check,
-        )
+        if extraction_profile is None:
+            extract_audio_chunk(
+                ref_path, ref_wav, start_ref, duration_ref, ref_audio_idx,
+                cancel_check=cancel_check,
+            )
+            extract_audio_chunk(
+                target_path, target_wav, start_target, duration_target, target_audio_idx,
+                cancel_check=cancel_check,
+            )
+        else:
+            for path, output, start, duration, index in (
+                (ref_path, ref_wav, start_ref, duration_ref, ref_audio_idx),
+                (target_path, target_wav, start_target, duration_target, target_audio_idx),
+            ):
+                extraction_profile.read_into(
+                    path, output, start, duration, index,
+                    lambda: extract_audio_chunk(path, output, start, duration, index,
+                                                cancel_check=cancel_check),
+                    cancel_check=cancel_check,
+                )
         sr1, audio1 = wavfile.read(ref_wav)
         sr2, audio2 = wavfile.read(target_wav)
         if audio1.ndim > 1:
@@ -275,16 +318,17 @@ def calculate_sync_offset_detail(ref_path: str, target_path: str, start_ref: flo
         if audio1.size < MIN_AMOSTRAS_CORRELACAO or audio2.size < MIN_AMOSTRAS_CORRELACAO:
             faltando = []
             if audio1.size < MIN_AMOSTRAS_CORRELACAO:
-                faltando.append(f"'{os.path.basename(ref_path)}' (início {start_ref:.1f}s)")
+                faltando.append(tr("audio_correlation_location").format(value0=os.path.basename(ref_path), value1=start_ref))
             if audio2.size < MIN_AMOSTRAS_CORRELACAO:
-                faltando.append(f"'{os.path.basename(target_path)}' (início {start_target:.1f}s)")
+                faltando.append(tr("audio_correlation_location").format(value0=os.path.basename(target_path), value1=start_target))
             raise RuntimeError(
-                "Extração de áudio vazia/insuficiente para correlação: "
-                + "; ".join(faltando)
-                + ". Verifique se o trecho existe e se o codec é decodificável pelo FFmpeg."
+                tr("audio_correlation_insufficient").format(value0="; ".join(faltando))
             )
         audio1 = audio1.astype(np.float32) / 32768.0
         audio2 = audio2.astype(np.float32) / 32768.0
+        scale = Fraction(reference_time_scale).limit_denominator(1000)
+        if scale != 1:
+            audio1 = signal.resample_poly(audio1, scale.numerator, scale.denominator)
         correlation = signal.correlate(audio1, audio2, mode='full', method='fft')
         lags = signal.correlation_lags(audio1.size, audio2.size, mode='full')
         peak_idx = int(np.argmax(np.abs(correlation)))
@@ -296,6 +340,12 @@ def calculate_sync_offset_detail(ref_path: str, target_path: str, start_ref: flo
         med = float(np.median(corr_abs)) + 1e-9
         peak_ratio = peak / med
         energy = float(np.sqrt(np.mean(audio1 ** 2)))
+        if alignment_evidence_cb is not None:
+            from utils.temporal_alignment import acoustic_support_windows
+            windows = acoustic_support_windows(audio1, audio2, lag, sr1, start_ref, cancel_check)
+            if scale != 1:
+                windows = tuple(start_ref + (window - start_ref) / float(scale) for window in windows)
+            alignment_evidence_cb(true_offset, windows)
         return true_offset, peak_ratio, energy
 
 

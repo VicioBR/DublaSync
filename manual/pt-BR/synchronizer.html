@@ -1,0 +1,51 @@
+<h1>Análise de Sincronia e saída</h1>
+<p>Use <b>Analisar Sincronia</b> para estimar a defasagem e a diferença de velocidade entre as fontes. O resultado orienta a geração de uma faixa de áudio ou de um vídeo MKV com a dublagem.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <p><a href="#synchronizer.offsets">Defasagem constante, deriva e quebras</a></p>
+  <p><a href="#synchronizer.report">Interpretar o relatório</a></p>
+  <p><a href="#synchronizer.audio">Sincronizar Áudio</a></p>
+  <p><a href="#synchronizer.video">Sincronizar Vídeo</a></p>
+  <p><a href="#synchronizer.troubleshooting">Resolver falhas</a></p>
+</td></tr></table>
+
+<h2><a name="synchronizer.offsets"></a>Defasagem constante, deriva e quebras</h2>
+<table width="100%" cellspacing="0" cellpadding="6" border="1">
+  <tr><th>Padrão</th><th>Como reconhecer</th><th>Onde revisar</th></tr>
+  <tr><td>Defasagem constante (Constant Offset)</td><td>A fala da dublagem chega cerca de 200 ms tarde tanto no início quanto no fim.</td><td>Confirme a defasagem do relatório e use um ajuste global.</td></tr>
+  <tr><td>Deriva de velocidade (Drift Offset)</td><td>O áudio começa alinhado, mas o atraso cresce ao longo do filme.</td><td>Confira o fator e a conversão estimada de FPS. A correção de velocidade pode exigir nova análise.</td></tr>
+  <tr><td>Defasagem intermitente (Intermittent Offset)</td><td>Depois de uma cena removida, as falas mudam de posição de uma vez. Uma quebra posterior pode mudar a defasagem novamente.</td><td>Abra a <a href="help:introduction.temporal">Temporal</a> ou a <a href="help:introduction.segmented">Segmentada</a> e escute os dois lados dos <a href="help:checkpoints">CheckPoints</a>.</td></tr>
+</table>
+<p><img src="help-image:sync-offsets-pt-br" width="1008" alt="Defasagem constante em verde a +200 ms, deriva ascendente em azul de 0 a +300 ms e defasagem intermitente em vermelho com saltos aos 3 e 7 minutos. Os três gráficos marcam Começo, Final e a linha de alinhamento em 0 ms."></p>
+<p class="figure-caption">Exemplos de defasagem observada em relação ao Áudio original. A linha pontilhada em 0 ms indica alinhamento. Valores positivos indicam atraso e valores negativos indicam adiantamento. A deriva ilustrada mostra um atraso crescente. No sentido inverso, a dublagem fica cada vez mais adiantada.</p>
+<p>Os padrões podem coexistir. Compare eventos reconhecíveis no início, no meio e no fim. Use <b>Áudio original</b> para escuta e comparação. Aplique as correções, quebras e movimentações à <b>Dublagem ajustada</b>.</p>
+
+<h2><a name="synchronizer.report"></a>Interpretar o relatório de sincronia</h2>
+<p><img src="help-image:app-analysis-result" width="1050" alt="Relatório de sincronia com marcadores na análise concluída e nos botões de saída de áudio e vídeo"></p>
+<p class="figure-caption">O exemplo indica velocidade equivalente e uma correção de início de aproximadamente -167 ms.</p>
+<ol>
+  <li><b>Relatório.</b> Confira a duração de cada arquivo, o FPS da referência quando disponível, a defasagem inicial e a diferença de velocidade. Uma diferença de duração pode incluir créditos ou cortes distintos. Use o fator e a evidência do alinhamento para interpretar a velocidade.</li>
+  <li><b>Sincronizar Áudio.</b> Gera a faixa ajustada separadamente. Se houver diferença de velocidade, o fluxo oferece um filtro e opções de correção.</li>
+  <li><b>Sincronizar Vídeo.</b> Gera um MKV com o vídeo da referência e a dublagem sincronizada. O botão requer um resultado de análise e uma referência com vídeo.</li>
+</ol>
+<p>Uma conversão de FPS identificada é uma estimativa da relação entre as velocidades. Se o relatório mostrar uma diferença atípica, confirme a edição dos arquivos e a coerência do fator antes de aceitar o ajuste. Quando aparecer <b>Mostrar linha de comando</b>, use-o para inspecionar o comando de correção apresentado pelo aplicativo.</p>
+
+<h2><a name="synchronizer.audio"></a>Sincronizar Áudio</h2>
+<p><img src="help-image:app-audio-offset" width="470" alt="Janela Sincronizar Áudio com o campo de ajuste em milissegundos marcado"></p>
+<p class="figure-caption">1. Confira o ajuste em milissegundos. O campo recebe o valor da análise quando há resultado.</p>
+<ol>
+  <li>Clique em <b>Sincronizar Áudio</b>. No diálogo de ajuste, um valor positivo atrasa a faixa acrescentando silêncio inicial. Um valor negativo adianta a faixa retirando material do início. Use 0 para obter a faixa sem alteração de tempo quando a velocidade já é adequada.</li>
+  <li>Se a análise apontar diferença de velocidade, escolha <b>Rubberband</b> ou <b>Atempo</b>. Use Atempo quando Rubberband estiver indisponível no FFmpeg. Em <b>Ajuste de Velocidade</b>, revise o fator detectado, selecione uma conversão de FPS ou informe um valor personalizado e confira a duração estimada. Um fator maior que 1 acelera o áudio. A opção <b>Apenas ajustar a velocidade do áudio</b> gera uma faixa intermediária que você pode recarregar em Dublagem antes de analisar as quebras novamente.</li>
+  <li>Confirme a saída. Quando o codec exigir recodificação para aplicar a correção, revise a opção apresentada. Ao concluir, abra a pasta de saída e ouça o início e o fim da faixa gerada.</li>
+</ol>
+
+<h2><a name="synchronizer.video"></a>Sincronizar Vídeo</h2>
+<p>Carregue uma referência com vídeo, analise o par e clique em <b>Sincronizar Vídeo</b>. O fluxo monta um MKV. Se houver legendas externas no cartão Dublagem, o mux prepara essas legendas conforme a defasagem e a correção de tempo aplicáveis. Com MKVToolNix habilitado e válido, o programa tenta usar o mkvmerge. O FFmpeg atende os demais casos.</p>
+<p>Na revisão Temporal ou Segmentada, use o menu <b>Sincronizar</b> da própria revisão para exportar as correções dos checkpoints. Consulte <a href="help:output">Saída das análises</a> para os modos disponíveis. A <a href="help:settings.preferences">Pasta de saída</a> define o destino e o aplicativo pode pedir confirmação quando já existir um resultado com o mesmo nome.</p>
+
+<h2><a name="synchronizer.troubleshooting"></a>Resolver análise inconclusiva ou falha de saída</h2>
+<ul>
+  <li><b>Análise inconclusiva.</b> Confirme o idioma, a trilha e a edição de ambos os arquivos. Teste a faixa auxiliar quando houver uma faixa comparável. Use a revisão Temporal ou Segmentada para examinar mudanças por trecho.</li>
+  <li><b>Sincronizar Vídeo indisponível.</b> Confira se a referência contém vídeo e se existe resultado de análise para o par atual.</li>
+  <li><b>Falha para gravar.</b> Confirme se o destino existe, tem espaço e permite gravação. Feche o arquivo de saída se outro programa estiver mantendo-o aberto. Consulte o <a href="help:diagnostics.log">Log de Eventos</a> para identificar a etapa da falha.</li>
+</ul>

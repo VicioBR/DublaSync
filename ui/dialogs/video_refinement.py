@@ -7,17 +7,19 @@ e pequenos trechos do áudio de referência; nenhum vídeo é recodificado.
 from __future__ import annotations
 
 import math
+import os
+import sys
 import weakref
 
 from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPalette, QPixmap, QShortcut, QValidator, QWindow
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPalette, QPixmap, QValidator, QWindow
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaMetaData, QMediaPlayer, QVideoFrame
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle, QStyleOptionSlider,
     QVBoxLayout, QWidget,
 )
@@ -25,7 +27,7 @@ from PySide6.QtWidgets import (
 from ui.dialogs.temporal_analysis_dialogs import TemporalPointSelectionDialog, _parse_time_text
 from ui.styles import (
     configurar_cor_slider_preview, obter_estilo_botoes_global,
-    obter_estilo_sliders_preview, tema_cobalto_ativo,
+    obter_estilo_pressao_botao, obter_estilo_sliders_preview, tema_cobalto_ativo,
 )
 from ui.widgets.audio_level_meter import AudioLevelMeter
 from ui.widgets.alignment_waveform import AlignmentWaveformWidget
@@ -48,9 +50,13 @@ from utils.mpv_settings import (
     configured_backend, configured_library_path, restore_default_if_mpv_missing,
 )
 from utils.mpv_texts import mpv_text
+from utils.mpv_navigation import frame_confirmation_tolerance
+from utils.mpv_decoding import normalize_decoder, player_label
 from utils.qt_media_logging import configure_qt_media_logging
 from utils.playback_audio_sync import PlaybackAudioSync
-from utils.temporal_diagnostics import report_temporal_failure
+from utils.windows_audio_session import restore_windows_audio_session
+from utils.temporal_diagnostics import report_temporal_failure, report_player_decoding
+from utils.crash_journal import record_event
 from workers.media_preview_worker import (
     AlignedWaveformPreviewWorker, AudioPreviewInfoWorker, ChapterPreviewInfoWorker,
     FramePreviewWorker, FramePrefetchWorker, ThumbnailPreviewWorker, WaveformPreviewWorker,
@@ -147,6 +153,7 @@ class _FrameView(QVideoWidget):
     """Uma única superfície Qt para reprodução e quadros precisos pausados."""
 
     playbackFramePresented = Signal(float)
+    playbackFrameReceived = Signal(QVideoFrame)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -178,6 +185,8 @@ class _FrameView(QVideoWidget):
     def _on_video_frame(self, frame):
         if self._setting_frame:
             return
+        if frame.isValid():
+            self.playbackFrameReceived.emit(frame)
         if self.accept_playback_frames and frame.isValid():
             self._showing_image = False
             self._display_frame = QVideoFrame(frame)
@@ -246,8 +255,8 @@ class _SeekSlider(QSlider):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.hovered.emit(self._value_at(event), round(event.position().x()))
             self.setSliderDown(True)
+            self.hovered.emit(self._value_at(event), round(event.position().x()))
             value = self._value_at(event)
             self.setValue(value)
             self.sliderMoved.emit(value)
@@ -377,16 +386,22 @@ class _PreviewActionButton(PreviewControlButton):
     def paintEvent(self, event):
         if self._pending_appearance is not None and not self.isEnabled():
             painter = QPainter(self)
-            painter.drawPixmap(self.rect(), self._pending_appearance)
+            try:
+                painter.drawPixmap(self.rect(), self._pending_appearance)
+            finally:
+                painter.end()
         else:
             super().paintEvent(event)
 
 
 class VideoRefinementDialog(QDialog):
+    CENTER_EMBEDDED_TRANSPORT = False
     pointSelected = Signal(float, float)
     selectionEdited = Signal()
     WAVE_CHUNK_SECONDS = 30.0
+    WAVE_DEBOUNCE_MS = 160
     WAVEFORM_SETTING = "segmented_preview/waveform_visible"
+    PAUSE_MAGNET_SETTING = "segmented_preview/pause_magnet"
     SELECTION_MODE_SETTING = "segmented_preview/selection_mode"
     MAX_CACHED_FRAMES = 48
     MAX_FRAME_CACHE_BYTES = 64 * 1024 * 1024
@@ -398,9 +413,10 @@ class VideoRefinementDialog(QDialog):
                  audio_index: int, to_audio_cut, validate_cut, parent=None,
                  is_dark: bool = True, checkpoint_number: int = 1,
                  dubbed_path: str | None = None, dubbed_audio_index: int = 0,
-                 dubbed_duration: float = 0.0, embedded: bool = False):
+                 dubbed_duration: float = 0.0, embedded: bool = False, reference_has_video: bool = True):
         super().__init__(parent)
         self._embedded = bool(embedded)
+        self._reference_has_video = reference_has_video
         self.setWindowTitle(f"{_t('title')} - {_t('point', number=checkpoint_number)}")
         flags = (self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint
                  | Qt.WindowType.WindowMinimizeButtonHint | Qt.WindowType.WindowCloseButtonHint
@@ -443,8 +459,17 @@ class VideoRefinementDialog(QDialog):
         self._chapters = []
         self._dubbed_bounds_ready = False
         self._selected_time = min(self._duration, max(0.0, float(initial_time)))
+        self._checkpoint_zoom_target = None
+        self.selectionEdited.connect(self._clear_checkpoint_zoom)
         self._pending_seek_time = None
+        self._timeline_active = False
+        self._timeline_target = None
+        self._timeline_last_sent = None
+        self._timeline_wait_frame = False
+        self._timeline_dispatch_target = None
         self._wave_seek_target = None
+        self._mpv_scrubbing = False
+        self._last_scrub_target = None
         self._preview_frame_time = None
         self.audio_cut = None
         self._selection_ready = False
@@ -491,6 +516,9 @@ class VideoRefinementDialog(QDialog):
         self._frame_rate_from_probe = False
         self._settings = QSettings("Vicio", "DublaSync")
         self._mpv_video = None
+        self._mpv_cpu_retry = False
+        self._mpv_decoder = ""
+        self._player_fallback_error = ""
         self._mpv_pending_frame = None
         self._mpv_notice = ""
         self._mpv_clock_target = self._selected_time
@@ -505,6 +533,11 @@ class VideoRefinementDialog(QDialog):
         layout.addWidget(hint)
         self.preview_splitter = (GrowingSplitter() if self._embedded
                                  else QSplitter(Qt.Orientation.Vertical))
+        if self._embedded:
+            # A waveform cresce para baixo. Preserva a região do vídeo
+            # tanto no splitter quanto no widget que o contém.
+            self.setAttribute(Qt.WidgetAttribute.WA_StaticContents)
+            self.preview_splitter.setAttribute(Qt.WidgetAttribute.WA_StaticContents)
         self.preview_splitter.setObjectName("videoWaveformSplitter")
         self.preview_splitter.setChildrenCollapsible(False)
         self.preview_splitter.setHandleWidth(8)
@@ -550,14 +583,15 @@ class VideoRefinementDialog(QDialog):
             _t("resize_video_collapse" if self._embedded else "resize_video"))
         self.preview_splitter.handle(2).setToolTip(_t("resize_waveform"))
         if self._embedded:
+            self.preview_splitter.handle(1).widen_mouse_area()
             self.preview_splitter.setCollapsible(0, True)
             self.preview_splitter.set_theme(is_dark)
 
         self.timeline = _SeekSlider(Qt.Orientation.Horizontal)
         self.timeline.setObjectName("videoTimeline")
         self.timeline.setRange(0, max(1, round(self._duration * 1000)))
-        self.timeline.sliderMoved.connect(lambda ms: self.seek_to(ms / 1000.0))
-        self.timeline.sliderReleased.connect(self._seek_now)
+        self.timeline.sliderMoved.connect(self._on_timeline_moved)
+        self.timeline.sliderReleased.connect(self._on_timeline_released)
         self.timeline_time = QLabel()
         self.timeline_time.setObjectName("videoTimelineTime")
         self.timeline_time.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -579,10 +613,12 @@ class VideoRefinementDialog(QDialog):
         self.timeline.hovered.connect(self._show_timeline_preview)
         self.timeline.hoverLeft.connect(self._hide_timeline_preview)
 
+        center_transport = self._embedded and self.CENTER_EMBEDDED_TRANSPORT
         transport = QHBoxLayout()
         self._transport_layout = transport
         transport.setSpacing(4)
-        transport.addStretch()
+        if not center_transport:
+            transport.addStretch()
         self.btn_play = _PreviewActionButton(_t("play"))
         self.btn_play.configure_icons(*self._control_icon_colors)
         self.btn_play.set_control_action("play", _t("play"))
@@ -608,15 +644,15 @@ class VideoRefinementDialog(QDialog):
         transport.addWidget(self.btn_loop)
         self.btn_zoom_out = PreviewControlButton()
         self.btn_zoom_in = PreviewControlButton()
-        self.btn_zoom_out.clicked.connect(lambda: self.waveform.zoom(0.5, self._selected_time))
-        self.btn_zoom_in.clicked.connect(lambda: self.waveform.zoom(2.0, self._selected_time))
+        self.btn_zoom_out.clicked.connect(lambda: self._zoom_at_selection(.5))
+        self.btn_zoom_in.clicked.connect(lambda: self._zoom_at_selection(2.))
         for button, action in ((self.btn_zoom_out, "zoom_out"), (self.btn_zoom_in, "zoom_in")):
             button.configure_icons(*self._control_icon_colors)
             button.set_control_action(action, _t(action))
         transport.addWidget(self.btn_zoom_in)
         transport.addWidget(self.btn_zoom_out)
         self.jump_buttons = {}
-        for amount in (-5, -1, 1, 5):
+        for amount in (-1, 1):
             button = PreviewControlButton()
             button.configure_icons(*self._control_icon_colors)
             button.set_control_action(f"jump_{amount}",
@@ -626,8 +662,17 @@ class VideoRefinementDialog(QDialog):
             button.clicked.connect(lambda checked=False, delta=amount: self.jump_seconds(delta))
             self.jump_buttons[amount] = button
             transport.addWidget(button)
-        transport.addStretch()
-        preview_layout.addLayout(transport)
+        if center_transport:
+            transport_row = QGridLayout()
+            transport_row.setSpacing(0)
+            # As colunas laterais dividem o espaço, respeitando o mínimo da esquerda.
+            transport_row.setColumnStretch(0, 1)
+            transport_row.setColumnStretch(2, 1)
+            transport_row.addLayout(transport, 0, 1)
+        else:
+            transport.addStretch()
+            transport_row = transport
+        preview_layout.addLayout(transport_row)
 
         self.show_waveform = QCheckBox(_t("waveform"))
         self.show_waveform.setObjectName("showWaveform")
@@ -650,6 +695,14 @@ class VideoRefinementDialog(QDialog):
         self.btn_fullscreen.setObjectName("togglePreviewFullscreen")
         self._update_fullscreen_button(False)
         self.btn_fullscreen.clicked.connect(self._toggle_fullscreen)
+        self.btn_pause_magnet = None
+        if self._embedded:
+            self.btn_pause_magnet = PreviewControlButton()
+            self.btn_pause_magnet.setObjectName("previewPauseMagnet")
+            self.btn_pause_magnet.configure_icons(*self._control_icon_colors)
+            self.btn_pause_magnet.setCheckable(True)
+            self.btn_pause_magnet.setChecked(self._settings.value(self.PAUSE_MAGNET_SETTING, False, type=bool))
+            self._update_pause_magnet_button(self.btn_pause_magnet.isChecked())
         self.wave_panel = QWidget()
         wave_layout = QVBoxLayout(self.wave_panel)
         wave_layout.setContentsMargins(0, 0, 0, 0)
@@ -674,38 +727,26 @@ class VideoRefinementDialog(QDialog):
         controls_layout.addWidget(self.wave_footer)
         wave_controls = QHBoxLayout()
         self._wave_controls_layout = wave_controls
-        wave_controls.addWidget(self.show_waveform)
+        if not self._embedded:
+            wave_controls.addWidget(self.show_waveform)
         self.audio_source = PreviewComboBox()
         self.audio_source.setObjectName("previewAudioSource")
         self.audio_source.set_popup_theme(*self._popup_theme_colors)
         self.audio_source.installEventFilter(self)
         self.audio_source.addItem(_t("audio_original"))
         self.audio_source.addItem(_t("audio_dubbed"))
-        self.waveform.set_audio_watermark(_t("audio_original_short"))
+        self.waveform.set_audio_watermark(_t("audio_original_short"), original=True)
         self.audio_source.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.audio_source.setToolTip(_t("audio_source_tip"))
         self.audio_source.model().item(1).setEnabled(bool(dubbed_path and Path(dubbed_path).is_file()))
-        wave_controls.addWidget(self.audio_source)
+        if not self._embedded:
+            wave_controls.addWidget(self.audio_source)
         wave_controls.addSpacing(12)
         self._volume_label = PreviewControlIcon("volume", _t("volume"))
         self._volume_label.setBuddy(self.volume)
         self.volume.setToolTip(_t("volume"))
         wave_controls.addWidget(self._volume_label)
         wave_controls.addWidget(self.volume)
-        wave_controls.addSpacing(12)
-        self.gain_label = PreviewControlIcon("wave_height", _t("gain"))
-        wave_controls.addWidget(self.gain_label)
-        self.gain = QSlider(Qt.Orientation.Horizontal)
-        self.gain.setObjectName("previewWaveGain")
-        self.gain.installEventFilter(self)
-        self.gain_label.setBuddy(self.gain)
-        self.gain.setToolTip(_t("gain"))
-        self.gain.setRange(10, 100)
-        self.gain.setValue(10)
-        configurar_cor_slider_preview(self.gain)
-        self.gain.setMaximumWidth(140)
-        self.gain.valueChanged.connect(lambda value: self.waveform.set_gain(value / 10.0))
-        wave_controls.addWidget(self.gain)
         wave_controls.addStretch()
         controls_layout.addLayout(wave_controls)
         self.wave_status = QLabel(_t("wave_hint"), self)
@@ -715,13 +756,15 @@ class VideoRefinementDialog(QDialog):
 
         time_row = QHBoxLayout()
         self._time_row_layout = time_row
-        time_row.addWidget(QLabel(_t("video_time")))
-        self.time_edit = VideoTimeEdit(self)
+        self.time_edit = VideoTimeEdit(self, select_all_on_double_click=True)
+        self.time_edit.setAccessibleName(_t("video_time"))
         self.time_edit.set_arrow_theme(*self._time_arrow_palette)
         self.time_edit.setObjectName("selectedVideoTime")
         self.time_edit.setValidator(_VideoTimeValidator(self, self.time_edit))
         self.time_edit.ensurePolished()
-        self.time_edit.setFixedHeight(max(PREVIEW_BUTTON_HEIGHT, self.time_edit.fontMetrics().height() + 8))
+        self.time_edit.setFixedHeight(
+            PREVIEW_BUTTON_HEIGHT if self._embedded else
+            max(PREVIEW_BUTTON_HEIGHT, self.time_edit.fontMetrics().height() + 8))
         # Espaço para HH:MM:SS.mmm, margens e setas, sem esticar com a janela.
         timestamp_width = self.time_edit.fontMetrics().horizontalAdvance(display_time(self._duration))
         self.time_edit.setFixedWidth(timestamp_width + VideoTimeEdit.TEXT_PADDING + VideoTimeEdit.ARROW_WIDTH)
@@ -742,11 +785,21 @@ class VideoRefinementDialog(QDialog):
         self.selection_mode.addItem(_t("frame_mode"))
         self.selection_mode.addItem(_t("timestamp_mode"))
         saved_mode = self._settings.value(self.SELECTION_MODE_SETTING, "frame")
-        self.selection_mode.setCurrentIndex(1 if saved_mode == "timestamp" else 0)
+        self.selection_mode.setCurrentIndex(1 if not self._reference_has_video or saved_mode == "timestamp" else 0)
         self.selection_mode.currentIndexChanged.connect(self._on_selection_mode_changed)
         time_row.addWidget(self.selection_mode)
-        time_row.addStretch()
-        controls_layout.addLayout(time_row)
+        if self._embedded:
+            time_row.addWidget(self.audio_source)
+            time_row.setSpacing(4)
+            if center_transport:
+                time_row.setContentsMargins(0, 0, transport.spacing(), 0)
+                time_row.addStretch(1)
+                transport_row.addLayout(time_row, 0, 0)
+            else:
+                transport.insertLayout(0, time_row)
+        else:
+            time_row.addStretch()
+            controls_layout.addLayout(time_row)
         self.status = _PreviewStatusLabel(self)
         self.status.setWordWrap(True)
         self.status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -757,39 +810,38 @@ class VideoRefinementDialog(QDialog):
         else:
             controls_layout.addWidget(self.status)
             controls_layout.addStretch(1)
-        buttons = QHBoxLayout()
-        self._buttons_layout = buttons
-        buttons.addWidget(self.btn_fullscreen)
-        buttons.addStretch()
-        cancel = QPushButton(_t("cancel"))
-        cancel.clicked.connect(self.reject)
         self.btn_use = _PreviewActionButton(_t("use"))
         self.btn_use.setObjectName("useVideoPoint")
         self.btn_use.clicked.connect(self._use_point)
         # Enter no campo de tempo navega; não confirma o diálogo por acidente.
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
-        buttons.addWidget(cancel)
-        buttons.addWidget(self.btn_use)
-        controls_layout.addLayout(buttons)
         if self._embedded:
-            # Os comandos de conclusão pertencem à janela unificada.
+            # Monte os botões diretamente na barra. Descartar uma linha de
+            # layout ainda preenchida pode deixar registros obsoletos no PySide.
             hint.hide()
             layout.setContentsMargins(0, 0, 0, 0)
-            for row_layout in (timeline_row, transport, wave_controls, time_row):
+            for row_layout in (timeline_row, transport_row, wave_controls):
                 row_layout.setContentsMargins(self.CONTENT_MARGIN, 0, self.CONTENT_MARGIN, 0)
-            cancel.hide()
-            buttons.removeWidget(self.btn_fullscreen)
-            buttons.removeWidget(self.btn_use)
-            transport.insertWidget(transport.count() - 1, self.btn_fullscreen)
-            time_row.addWidget(self.btn_use)
-            controls_layout.removeItem(buttons)
-            buttons.deleteLater()
+            last_button = transport.count() if center_transport else transport.count() - 1
+            transport.insertWidget(last_button, self.btn_pause_magnet)
+            transport.insertWidget(last_button + 1, self.btn_fullscreen)
+            transport.addWidget(self.btn_use)
             self.wave_status.hide()
             # Na composição unificada, só vídeo e waveform dividem a alça.
             # O painel de comandos conserva sua altura abaixo das duas áreas.
             self.control_panel.setParent(self)
             layout.addWidget(self.control_panel)
+        else:
+            buttons = QHBoxLayout()
+            self._buttons_layout = buttons
+            controls_layout.addLayout(buttons)
+            buttons.addWidget(self.btn_fullscreen)
+            buttons.addStretch()
+            cancel = QPushButton(_t("cancel"))
+            cancel.clicked.connect(self.reject)
+            buttons.addWidget(cancel)
+            buttons.addWidget(self.btn_use)
         for button in self.findChildren(QPushButton):
             button.setFixedHeight(PREVIEW_BUTTON_HEIGHT)
         for selector in self.findChildren(QComboBox):
@@ -804,10 +856,16 @@ class VideoRefinementDialog(QDialog):
         self._media_devices = QMediaDevices(self)
         self._audio_output_unavailable = self.audio_output.device().isNull()
         self._media_devices.audioOutputsChanged.connect(self._follow_default_audio_output)
+        self._audio_session_timer = QTimer(self)
+        self._audio_session_timer.setInterval(150)
+        self._audio_session_timer.timeout.connect(self._restore_audio_session)
         self.player.setVideoOutput(self.video)
         self.volume.valueChanged.connect(lambda value: self.audio_output.setVolume(value / 100.0))
         self.player.positionChanged.connect(self._on_player_position)
         self.frame_view.playbackFramePresented.connect(self._on_playback_frame)
+        self.frame_view.playbackFrameReceived.connect(self._on_qt_decoding_frame)
+        self.player.activeTracksChanged.connect(self._reset_qt_decoding_label)
+        self.player.sourceChanged.connect(self._reset_qt_decoding_label)
         self.player.durationChanged.connect(self._on_duration)
         self.player.mediaStatusChanged.connect(self._on_media_status)
         self.player.errorOccurred.connect(self._on_player_error)
@@ -829,6 +887,10 @@ class VideoRefinementDialog(QDialog):
         self._seek_timer.setSingleShot(True)
         self._seek_timer.setInterval(130)
         self._seek_timer.timeout.connect(self._seek_now)
+        self._timeline_seek_timer = QTimer(self)
+        self._timeline_seek_timer.setSingleShot(True)
+        self._timeline_seek_timer.setInterval(100)
+        self._timeline_seek_timer.timeout.connect(self._flush_timeline_seek)
         self._mpv_sync_timer = QTimer(self)
         self._mpv_sync_timer.setInterval(80)
         self._mpv_sync_timer.timeout.connect(self._sync_mpv_playback)
@@ -838,25 +900,17 @@ class VideoRefinementDialog(QDialog):
         self._prefetch_timer.timeout.connect(self._prefetch_frames)
         self._wave_timer = QTimer(self)
         self._wave_timer.setSingleShot(True)
-        self._wave_timer.setInterval(160)
+        self._wave_timer.setInterval(self.WAVE_DEBOUNCE_MS)
         self._wave_timer.timeout.connect(self._load_next_wave_chunk)
         self.dual_waveform = DualWaveformController(self, _retain_worker)
-        self._frame_shortcuts = []
-        for key, direction in (("Left", -1), ("Right", 1)):
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            shortcut.activated.connect(lambda direction=direction: self.step_selection(direction))
-            self._frame_shortcuts.append(shortcut)
-        QApplication.instance().focusChanged.connect(self._update_frame_shortcuts)
-        self._update_frame_shortcuts()
-        fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
-        fullscreen_shortcut.activated.connect(self._toggle_fullscreen)
-        for surface in (self.video, self.waveform, self.dual_waveform.lower, self.timeline):
-            shortcut = QShortcut(QKeySequence("Space"), surface)
-            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(self._toggle_play)
-        saved = self._settings.value(self.WAVEFORM_SETTING, True)
-        visible = str(saved).lower() in ("true", "1", "yes")
+        for track in (self.waveform, self.dual_waveform.lower):
+            track.navigationStarted.connect(self._clear_checkpoint_zoom)
+        if self.btn_pause_magnet is not None:
+            self.btn_pause_magnet.toggled.connect(self._toggle_pause_magnet)
+        from ui.dialogs.analysis_shortcuts import install_preview_shortcuts
+        install_preview_shortcuts(self)
+        self._applying_layout_waveform_visibility = False
+        visible = self.preferred_waveform_visibility()
         self.show_waveform.setChecked(visible)
         self.show_waveform.toggled.connect(self._toggle_waveform)
         self._set_waveform_layout_visible(visible, remember_sizes=False)
@@ -868,10 +922,17 @@ class VideoRefinementDialog(QDialog):
         )
         self._display_position()
         self._follow_default_audio_output()
-        self._thumbnail_reader = TimelineThumbnailReader(file_path, self._duration, self)
-        self._thumbnail_reader.ready.connect(self._on_thumbnail_reader_ready)
-        self._thumbnail_reader.failed.connect(self._on_thumbnail_reader_failed)
-        self._setup_optional_mpv()
+        self._thumbnail_reader = None
+        if self._reference_has_video:
+            self._thumbnail_reader = TimelineThumbnailReader(file_path, self._duration, self)
+            self._thumbnail_reader.ready.connect(self._on_thumbnail_reader_ready)
+            self._thumbnail_reader.failed.connect(self._on_thumbnail_reader_failed)
+            self._setup_optional_mpv()
+        else:
+            self.timeline_preview.image.hide()
+            self.video_panel.hide()
+            self.selection_mode.setCurrentIndex(1)
+            self.selection_mode.hide()
         self.player.setSource(QUrl.fromLocalFile(file_path))
         self._chapter_worker = ChapterPreviewInfoWorker(file_path)
         _retain_worker(self._chapter_worker)
@@ -881,7 +942,7 @@ class VideoRefinementDialog(QDialog):
         self._chapter_worker.start()
         QTimer.singleShot(0, self._seek_now)
         if visible:
-            self._wave_timer.start()
+            self._queue_waveform()
         self._update_minimum_size()
         if not self._embedded and hasattr(parent, "theme_changed"):
             parent.theme_changed.connect(self.set_theme)
@@ -891,36 +952,126 @@ class VideoRefinementDialog(QDialog):
             buttons.insertWidget(0, self.compact_mode)
             self.compact_layout.apply_saved_mode()
 
+    def _set_player_label(self, backend, decoding=""):
+        label = player_label(_t(backend), decoding == "HW")
+        if self.active_player_label.text() != label:
+            self.active_player_label.setText(label)
+        if backend == "player_ffmpeg":
+            tip = _t("player_decode_qt_hw" if decoding == "HW" else "player_decode_unknown")
+            if os.environ.get("QT_FFMPEG_DECODING_HW_DEVICE_TYPES") == ",":
+                tip = _t("player_decode_sw")
+            else:
+                tip += "\n" + _t("player_decode_auto")
+            if self._player_fallback_error:
+                tip += "\n" + self._player_fallback_error
+            if self.active_player_label.toolTip() != tip:
+                self.active_player_label.setToolTip(tip)
+
+    @Slot(str)
+    def _on_mpv_decoder_changed(self, method):
+        if self._closed or self._mpv_video is None:
+            return
+        method = normalize_decoder(method)
+        self._set_player_label("player_mpv", "HW" if method and method != "no" else "")
+        tip = (_t("player_decode_sw") if method == "no" else
+               _t("player_decode_hw", method=method) if method else _t("player_decode_unknown"))
+        tip += "\n" + _t("player_decode_renderer", renderer="Direct3D 11" if os.name == "nt" else "OpenGL")
+        tip += "\n" + _t("player_decode_retry" if self._mpv_cpu_retry else "player_decode_auto")
+        self.active_player_label.setToolTip(tip)
+        if method and method != self._mpv_decoder:
+            self._mpv_decoder = method
+            record_event("mpv.decoder.changed", method=method, recovery=self._mpv_cpu_retry)
+            report_player_decoding(self, "MPV", method)
+
+    def _reset_qt_decoding_label(self):
+        if self._mpv_video is None:
+            self._set_player_label("player_ffmpeg")
+
+    @Slot(QVideoFrame)
+    def _on_qt_decoding_frame(self, frame):
+        if self._closed or self._mpv_video is not None:
+            return
+        # Qt pode entregar quadros decodificados em hardware sem uma textura RHI.
+        if os.environ.get("QT_FFMPEG_DECODING_HW_DEVICE_TYPES") == ",":
+            self._set_player_label("player_ffmpeg")
+        elif frame.handleType() == QVideoFrame.HandleType.RhiTextureHandle:
+            self._set_player_label("player_ffmpeg", "HW")
+
     def _setup_optional_mpv(self):
         """Usa somente a biblioteca externa escolhida nas configurações."""
         restore_default_if_mpv_missing(self._settings)
         if configured_backend(self._settings) != "mpv":
+            self._set_player_label("player_ffmpeg")
             return
         try:
             library = configured_library_path(self._settings)
             if library is None:
                 raise RuntimeError(tr("preview_libmpv_missing"))
-            from ui.widgets.mpv_video import MpvVideoWidget
+            if os.name == "nt":
+                from ui.widgets.mpv_d3d11_video import D3D11VideoWidget as MpvVideoWidget
+            else:
+                from ui.widgets.mpv_video import MpvVideoWidget
             video = MpvVideoWidget(library, self.file_path, self.video_stack)
-            self._mpv_video = video
-            set_mpv_tooltip_window(self.window(), True)
-            self._update_timeline_preview_surface()
-            self.video_stack.addWidget(video)
-            video.failed.connect(self._on_mpv_failure)
-            video.frameReady.connect(self._on_mpv_frame_ready)
-            video.playbackFramePresented.connect(self._on_playback_frame)
-            video.playbackEnded.connect(self._on_mpv_playback_ended)
-            video.transportSuspended.connect(self._on_mpv_transport_suspended)
-            video.ready.connect(self._on_mpv_ready)
-            self.video_stack.setCurrentWidget(video)
-            self.active_player_label.setText(_t("player_mpv"))
-            self.player.setVideoOutput(None)
-            self._install_video_click_filters()
-            shortcut = QShortcut(QKeySequence("Space"), video)
-            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(self._toggle_play)
+            self._attach_mpv_video(video)
         except Exception as error:
             self._on_mpv_failure(str(error))
+
+    def _attach_mpv_video(self, video):
+        self._mpv_video = video
+        set_mpv_tooltip_window(self.window(), True)
+        self._update_timeline_preview_surface()
+        self.video_stack.addWidget(video)
+        video.failed.connect(self._on_mpv_failure)
+        video.frameReady.connect(self._on_mpv_frame_ready)
+        video.frameUnavailable.connect(self._on_mpv_frame_unavailable)
+        video.playbackFramePresented.connect(self._on_playback_frame)
+        video.playbackEnded.connect(self._on_mpv_playback_ended)
+        video.transportSuspended.connect(self._on_mpv_transport_suspended)
+        video.ready.connect(self._on_mpv_ready)
+        video.decoderChanged.connect(self._on_mpv_decoder_changed)
+        self.video_stack.setCurrentWidget(video)
+        self._mpv_decoder = ""
+        self._on_mpv_decoder_changed("")
+        self.player.setVideoOutput(None)
+        self._install_video_click_filters()
+
+    def _retry_mpv_software(self, video, error):
+        # Only the Windows isolated host can be safely restarted after a native
+        # crash. Never retry a hung in-process OpenGL client or loop indefinitely.
+        if (os.name != "nt" or video is None or self._mpv_cpu_retry
+                or not getattr(video, "auto_decoder", False)):
+            return False
+        self._mpv_cpu_retry = True
+        from ui.widgets.mpv_d3d11_video import D3D11VideoWidget
+        try:
+            replacement = D3D11VideoWidget(video.library_path, self.file_path,
+                                           self.video_stack, force_cpu=True)
+        except Exception as retry_error:
+            record_event("mpv.decoder.retry_failed", error=str(retry_error))
+            return False
+        record_event("mpv.decoder.retry_software", error=str(error))
+        report_player_decoding(self, "MPV", "HW/auto -> CPU: " + str(error))
+        if self._playing:
+            self._mpv_clock_target = self._playback_position_ms() / 1000.0
+            if not self._mpv_audio_suspended:
+                self._on_mpv_transport_suspended(True)
+        self._video_click_targets.discard(video)
+        video.shutdown()
+        self.video_stack.removeWidget(video)
+        video.deleteLater()
+        self._attach_mpv_video(replacement)
+        if self._video_index is not None:
+            replacement.select_video_track(self._video_index)
+        # _on_mpv_ready restores transport and audio from the saved clock.
+        if not self._playing and self._mpv_pending_frame is not None:
+            generation, result = self._mpv_pending_frame
+            if generation == self._frame_generation:
+                self._on_mpv_frame_info(generation, result)
+        elif not self._playing and self._selection_ready:
+            cached = self._cached_frame(self._preview_frame_time, 0)
+            if cached is not None:
+                replacement.set_paused_image(cached["image"])
+        return True
 
     def _on_mpv_ready(self):
         if not self._closed and self._mpv_video is not None:
@@ -928,7 +1079,10 @@ class VideoRefinementDialog(QDialog):
             if self._playing:
                 self._sync_mpv_playback(force=True)
                 self.player.setPosition(round(self._mpv_clock_target * 1000))
-                self.player.play()
+                if self._mpv_audio_suspended:
+                    self._on_mpv_transport_suspended(False)
+                else:
+                    self.player.play()
 
     def _on_mpv_transport_suspended(self, suspended):
         if self._closed or self._mpv_video is None or not self._playing:
@@ -987,6 +1141,9 @@ class VideoRefinementDialog(QDialog):
             self.player.setPosition(target)
 
     def _playback_position_ms(self):
+        dispatch_target = getattr(self, "_timeline_dispatch_target", None)
+        if dispatch_target is not None:
+            return dispatch_target * 1000
         if self._mpv_video is not None and self._playing:
             actual_time = self._mpv_video.transport_time()
             if actual_time is not None and math.isfinite(actual_time):
@@ -1017,7 +1174,7 @@ class VideoRefinementDialog(QDialog):
         self._mpv_video.select_video_track(result["video_index"])
         self._mpv_video.request_frame(
             result["time"], generation,
-            tolerance=max(1e-6, result.get("epsilon", 1e-7) * 2),
+            tolerance=frame_confirmation_tolerance(result),
             display_size=result.get("display_size"),
         )
 
@@ -1027,18 +1184,47 @@ class VideoRefinementDialog(QDialog):
                 or generation != self._frame_generation or generation != pending[0]):
             return
         result = pending[1]
-        tolerance = max(1e-6, result.get("epsilon", 1e-7) * 2)
+        tolerance = frame_confirmation_tolerance(result)
         if (not math.isfinite(actual_time) or abs(actual_time - result["time"]) > tolerance
                 or image.isNull()):
-            self._on_mpv_failure(tr("preview_mpv_frame_unconfirmed"))
+            self._on_mpv_frame_unavailable(generation, tr("preview_mpv_frame_unconfirmed"))
             return
         self._mpv_pending_frame = None
         self._on_frame_ready(generation, dict(result, image=image))
+
+    def _on_mpv_frame_unavailable(self, generation, error):
+        pending = self._mpv_pending_frame
+        if (self._closed or self._playing or self._mpv_video is None or pending is None
+                or generation != self._frame_generation or generation != pending[0]):
+            return
+        self._mpv_video.cancel_frame_request()
+        self._mpv_pending_frame = None
+        expected = pending[1]
+        record_event("mpv.frame.recover", error=str(error), position=expected["time"])
+        # Use the existing exact decoder for this still image only. Keep the
+        # MPV widget/client and playback clock; never change the saved backend.
+        self._pending_frame_request = (generation, expected["time"], 0, expected)
+        self._launch_pending_frame_request()
+
+    def _on_recovered_mpv_frame(self, generation, expected, result):
+        if self._closed or generation != self._frame_generation:
+            return
+        image = result.get("image")
+        tolerance = max(1e-6, expected.get("epsilon", 1e-7) * 2)
+        if (image is None or image.isNull() or not math.isfinite(result["time"])
+                or abs(result["time"] - expected["time"]) > tolerance
+                or result.get("video_index") != expected.get("video_index")
+                or result.get("pts") != expected.get("pts")):
+            self._on_frame_error(generation, tr("preview_mpv_frame_unconfirmed"))
+            return
+        self._on_frame_ready(generation, result)
 
     def _on_mpv_failure(self, error):
         if self._closed:
             return
         video = self._mpv_video
+        if self._retry_mpv_software(video, error):
+            return
         pending = self._mpv_pending_frame
         retry_time = (pending[1]["time"]
                       if pending is not None and pending[0] == self._frame_generation
@@ -1046,17 +1232,22 @@ class VideoRefinementDialog(QDialog):
                       else self._selected_time)
         playback_time = self._playback_position_ms() if self._playing else None
         self._mpv_video = None
+        self._mpv_scrubbing = False
+        self._last_scrub_target = None
+        suspended_players = self._mpv_suspended_players
         set_mpv_tooltip_window(self.window(), False)
         self._update_timeline_preview_surface()
         self._mpv_audio_suspended = False
         self._mpv_suspended_players = []
         self._mpv_sync_timer.stop()
         self._mpv_pending_frame = None
+        record_event("mpv.preview.fallback", error=str(error), position=retry_time, playing=self._playing)
         report_temporal_failure(self, "Player MPV opcional", str(error))
         self._mpv_notice = mpv_text("fallback")
         self.status.setText(self._mpv_notice)
         self.video_stack.setCurrentWidget(self.frame_view)
-        self.active_player_label.setText(_t("player_ffmpeg"))
+        self._player_fallback_error = str(error)
+        self._set_player_label("player_ffmpeg")
         self.player.setVideoOutput(self.frame_view)
         if self.player.videoTracks():
             index = self._video_index if self._video_index is not None else 0
@@ -1068,8 +1259,18 @@ class VideoRefinementDialog(QDialog):
             video.deleteLater()
             if self._playing:
                 self.frame_view.accept_playback_frames = True
+                self.player.setLoops(QMediaPlayer.Loops.Infinite if self._loop_bounds() is not None
+                                     else QMediaPlayer.Loops.Once)
                 self.player.setPosition(round(playback_time))
+                self._pause_requests.discard(self.player)
                 self.player.play()
+                for player in suspended_players:
+                    if player is not self.player:
+                        self._pause_requests.discard(player)
+                        player.play()
+                self._reference_audio_sync.reset()
+                self._dubbed_audio_sync.reset()
+                self._sync_dubbed_audio(force=True)
                 self._update_loop_ui()
             elif not self._selection_ready:
                 self._start_frame_request(retry_time, 0)
@@ -1090,6 +1291,7 @@ class VideoRefinementDialog(QDialog):
         self._control_icon_colors = (
             fg, fg if is_dark else "#ffffff",
             "#64748b" if cobalt else "#666666" if is_dark else "#a39483")
+        time_font_size = 15 if self._embedded else 18
         # Descarta somente a imagem visual em cache, que pertence ao tema antigo.
         for name in ("btn_play", "btn_use"):
             button = getattr(self, name, None)
@@ -1102,17 +1304,17 @@ class VideoRefinementDialog(QDialog):
             f"{{background:{bg};}}"
             f"QLineEdit, QComboBox {{background:{field}; color:{fg}; padding:5px;}}"
             f"QLineEdit#selectedVideoTime {{color:{fg}; background:{field}; "
-              "font-size:18px; font-weight:bold; padding:3px 5px; "
+              f"font-size:{time_font_size}px; font-weight:bold; padding:3px 5px; "
               f"border:1px solid {border}; border-radius:3px;}}"
-            + obter_estilo_botoes_global(is_dark)
+            + obter_estilo_botoes_global(is_dark, padding_vertical=3)
             + obter_estilo_sliders_preview(is_dark)
-            + "QPushButton {padding:3px 14px;} QComboBox {padding:3px 5px;}"
+            + "QComboBox {padding:3px 5px;}"
             + f"QComboBox#previewAudioSource, QComboBox#previewSelectionMode, "
-              "QComboBox#waveformUpperSource "
+              "QComboBox#waveformUpperSource, QComboBox#checkpointFillMode "
               f"{{background:{field}; color:{fg}; padding:3px 5px; "
               f"border:1px solid {border}; border-radius:3px;}}"
             + "QComboBox#previewAudioSource::drop-down, QComboBox#previewSelectionMode::drop-down, "
-              "QComboBox#waveformUpperSource::drop-down "
+              "QComboBox#waveformUpperSource::drop-down, QComboBox#checkpointFillMode::drop-down "
               f"{{subcontrol-origin:padding; subcontrol-position:top right; width:24px; "
               f"background:{field}; border:none; border-left:1px solid {border}; "
               "border-top-right-radius:3px; border-bottom-right-radius:3px;}"
@@ -1120,6 +1322,7 @@ class VideoRefinementDialog(QDialog):
               f"border:1px solid {border}; border-radius:3px;}}"
             + f"QToolButton#previewSettingsToggle {{background:{field}; color:{fg}; padding:3px 5px; "
               f"border:1px solid {border}; border-radius:3px;}}"
+            + obter_estilo_pressao_botao("QToolButton", "QToolButton#previewSettingsToggle", padding_vertical=3)
             + "QToolButton#previewSettingsToggle::menu-button "
               f"{{subcontrol-origin:padding; subcontrol-position:center right; width:18px; "
               f"background:{selector_bg}; border:none; border-left:1px solid {border}; "
@@ -1230,10 +1433,21 @@ class VideoRefinementDialog(QDialog):
                                  and candidate not in self._thumbnail_cache]
 
     def _show_timeline_preview(self, milliseconds, x):
-        if self._closed or self._duration <= 0:
+        if self._closed or self._duration <= 0 or self.timeline.isSliderDown():
             return
         self._update_timeline_preview_surface()
         milliseconds = max(0, min(milliseconds, round(self._duration * 1000)))
+        if not self._reference_has_video:
+            self._timeline_hover_ms = milliseconds
+            self._timeline_hover_x = x
+            self.timeline_preview.time.setText(display_timeline_time(milliseconds / 1000.0, self._duration))
+            chapter = self.timeline.chapter_at(x)
+            number = self._chapters.index(chapter) + 1 if chapter is not None else 0
+            self.timeline_preview.set_chapter(chapter, number, self._duration)
+            self._position_timeline_preview()
+            self.timeline_preview.show()
+            self.timeline_preview.raise_()
+            return
         previous = self._timeline_hover_ms
         key = self._thumbnail_key(milliseconds)
         changed = previous is None or self._thumbnail_key(previous) != key
@@ -1277,7 +1491,8 @@ class VideoRefinementDialog(QDialog):
         self._thumbnail_queue.clear()
         self._thumbnail_timer.stop()
         self.timeline_preview.hide()
-        self._thumbnail_reader.cancel()
+        if getattr(self, "_thumbnail_reader", None) is not None:
+            self._thumbnail_reader.cancel()
         self._thumbnail_requested_ms = None
         if self._thumbnail_worker is not None:
             self._thumbnail_worker.cancel()
@@ -1286,7 +1501,7 @@ class VideoRefinementDialog(QDialog):
     def _load_timeline_thumbnail(self):
         self._thumbnail_timer.stop()
         if (self._closed or self._timeline_hover_ms is None or self._thumbnail_worker is not None
-                or self._thumbnail_reader.busy):
+                or self._thumbnail_reader is None or self._thumbnail_reader.busy):
             return
         milliseconds = self._thumbnail_key(self._timeline_hover_ms)
         if milliseconds not in self._thumbnail_cache:
@@ -1378,7 +1593,8 @@ class VideoRefinementDialog(QDialog):
         self._schedule_thumbnail_read()
 
     def _schedule_thumbnail_read(self):
-        if self._closed or self._timeline_hover_ms is None or self._thumbnail_timer.isActive():
+        if (not self._reference_has_video or self._closed or self._timeline_hover_ms is None
+                or self._thumbnail_timer.isActive()):
             return
         key = self._thumbnail_key(self._timeline_hover_ms)
         if ((key not in self._thumbnail_cache and key != self._thumbnail_failed_at)
@@ -1415,11 +1631,15 @@ class VideoRefinementDialog(QDialog):
                             max(0 if self._embedded else 540, required.height()))
 
     def set_checkpoint(self, initial_time, to_audio_cut, validate_cut, *, preview_audio_offset=None,
-                       show_seek_target=False):
+                       show_seek_target=False, follow_waveform=True):
         """Troca a régua do checkpoint sem recriar a mídia nem seus caches."""
+        self.dual_waveform.focus_checkpoint(initial_time)
+        if not follow_waveform:
+            self._wave_auto_follow = False
         self.set_cut_mapping(to_audio_cut, validate_cut, preview_audio_offset=preview_audio_offset)
         self.audio_cut = None
-        self.seek_to(initial_time, mark_edited=False, from_waveform=show_seek_target)
+        self.seek_to(initial_time, mark_edited=False, from_waveform=show_seek_target,
+                     follow_waveform=follow_waveform)
 
     def set_cut_mapping(self, to_audio_cut, validate_cut, *, preview_audio_offset=None):
         previous_offset = self._dubbed_waveform_offset()
@@ -1453,12 +1673,15 @@ class VideoRefinementDialog(QDialog):
 
     def request_point(self):
         """Confirma também um seek pendente usando a validação precisa existente."""
+        if getattr(self, "_timeline_active", False):
+            return False
         if self._time_edit_dirty:
             self._go_to_time()
             if self._time_edit_dirty:
                 return False
         if not self._playing and not self._selection_ready:
-            if (self._seek_timer.isActive() or self._frame_worker is not None
+            if (self._mpv_scrubbing or self._mpv_pending_frame is not None
+                    or self._seek_timer.isActive() or self._frame_worker is not None
                     or self._pending_cache_step is not None or self._pending_frame_request is not None):
                 self._accept_after_seek = True
                 return True
@@ -1481,16 +1704,14 @@ class VideoRefinementDialog(QDialog):
         self.status.setText(error)
 
     def set_use_button_allowed(self, allowed):
-        """Na janela unificada, selecionar um checkpoint libera a confirmação."""
+        """Habilita a ação conforme o estado da revisão que contém o player."""
         self._use_button_allowed = bool(allowed)
         if not self._use_button_allowed:
             self.btn_use.set_pending_appearance(False)
-        self._display_position()
+        self._update_use_button_state()
 
     def _update_use_button_state(self, available=False, error=None):
         if self._embedded:
-            # O botão fica disponível pela seleção da tabela. Ao clicar,
-            # request_point aguarda o quadro e mantém a validação precisa.
             enabled = self._use_button_allowed and not self._closed
         else:
             enabled = (self._use_button_allowed and available and not error
@@ -1501,14 +1722,6 @@ class VideoRefinementDialog(QDialog):
     @property
     def selected_time(self):
         return self._selected_time
-
-    def _update_frame_shortcuts(self, *args):
-        focused = QApplication.focusWidget()
-        editing = (isinstance(focused, (QLineEdit, QComboBox))
-                   or isinstance(focused, QSlider) and focused is not self.timeline
-                   or focused is not None and focused.property("previewComboPopup"))
-        for shortcut in self._frame_shortcuts:
-            shortcut.setEnabled(not editing and not self._closed)
 
     def _toggle_fullscreen(self):
         if self._fullscreen_transition_pending:
@@ -1573,6 +1786,18 @@ class VideoRefinementDialog(QDialog):
         self.btn_fullscreen.set_control_action(action, _t(action),
                                                _t(action) + "\n" + _t("fullscreen_tip"))
 
+    def _update_pause_magnet_button(self, enabled):
+        state = _t("pause_magnet_on" if enabled else "pause_magnet_off")
+        self.btn_pause_magnet.set_control_action("magnet", state, state + "\n" + _t("pause_magnet_tip"))
+
+    def _toggle_pause_magnet(self, enabled):
+        self._settings.setValue(self.PAUSE_MAGNET_SETTING, enabled)
+        self._update_pause_magnet_button(enabled)
+        if enabled:
+            self.dual_waveform.refresh_splices()
+        else:
+            self.dual_waveform.cancel_pause_search()
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "btn_fullscreen"):
@@ -1635,9 +1860,9 @@ class VideoRefinementDialog(QDialog):
 
     def eventFilter(self, watched, event):
         if (event.type() == QEvent.Type.Wheel
-                and watched in (getattr(self, "volume", None), getattr(self, "gain", None),
-                                getattr(self, "selection_mode", None),
-                                getattr(self, "audio_source", None))):
+                and (watched in (getattr(self, "volume", None), getattr(self, "selection_mode", None),
+                                 getattr(self, "audio_source", None))
+                     or isinstance(watched, QSlider) and watched.objectName() == "previewWaveGain")):
             # A roda pode rolar a janela; os ajustes só mudam pelos controles.
             event.ignore()
             parent = watched.parentWidget()
@@ -1696,6 +1921,9 @@ class VideoRefinementDialog(QDialog):
             if next_time is None:
                 return reference if reference.get("first" if direction < 0 else "last") else None
             return self._frame_cache.get(next_time)
+        exact = self._frame_cache.get(position)
+        if exact is not None:
+            return exact
         for time, frame in reversed(self._frame_cache.items()):
             epsilon = frame.get("epsilon", 1e-7)
             following = frame.get("next_time")
@@ -1806,6 +2034,17 @@ class VideoRefinementDialog(QDialog):
             self._prefetch_worker.cancel()
             self._prefetch_worker = None
 
+    def set_checkpoint_zoom_target(self, seconds):
+        self._checkpoint_zoom_target = seconds
+
+    def _clear_checkpoint_zoom(self):
+        self._checkpoint_zoom_target = None
+
+    def _zoom_at_selection(self, factor):
+        checkpoint = self._checkpoint_zoom_target
+        anchor = self._waveform_time() if checkpoint is None else checkpoint
+        self.waveform.zoom(factor, anchor, smooth=True, center_anchor=checkpoint is not None)
+
     def _on_wave_navigation(self):
         # Navegar pela waveform não muda o tempo do vídeo; durante reprodução,
         # o cursor também não deve trazer a região arrastada de volta.
@@ -1867,6 +2106,12 @@ class VideoRefinementDialog(QDialog):
         self._update_time_input_hint()
         self._display_position()
 
+    def _waveform_time(self):
+        # A agulha conserva o destino pendente com a rolagem automática desativada.
+        if self._embedded and self._pending_seek_time is not None and not getattr(self, "_timeline_active", False):
+            return self._pending_seek_time
+        return self._wave_seek_target if self._wave_seek_target is not None else self._selected_time
+
     def _display_position(self):
         # O mouse controla a posição visual no clique ou arraste e até a
         # confirmação final. O tempo do corte continua sendo o quadro preciso.
@@ -1881,9 +2126,10 @@ class VideoRefinementDialog(QDialog):
             timeline_position = (self._pending_seek_time if self._pending_seek_time is not None
                                  else self._selected_time)
             self.timeline.setValue(round(timeline_position * 1000))
-        self.waveform.set_position(position, follow=self._wave_auto_follow)
+        wave_position = self._waveform_time()
+        self.waveform.set_position(wave_position, follow=self._wave_auto_follow)
         if hasattr(self, "dual_waveform"):
-            self.dual_waveform.set_position(position)
+            self.dual_waveform.set_position(wave_position)
         try:
             cut = self._selection_audio_cut(position)
             error = self._selection_cut_error(cut, position)
@@ -1901,6 +2147,116 @@ class VideoRefinementDialog(QDialog):
             self.btn_use.set_pending_appearance(False)
             self._show_cut_error(error)
 
+    def _timeline_can_keep_playing(self, target):
+        """Keep the transport only if the current audio/loop can follow it."""
+        return self._playing and self._loop_bounds() is None
+
+    def _cancel_timeline_seek(self):
+        self._timeline_seek_timer.stop()
+        self._timeline_active = False
+        self._timeline_target = None
+        self._timeline_last_sent = None
+        self._timeline_wait_frame = False
+
+    def _begin_timeline_seek(self, target):
+        self.selectionEdited.emit()
+        if not self._timeline_can_keep_playing(target):
+            self._pause_player()
+        self._hide_timeline_preview()
+        self._seek_timer.stop()
+        self._mpv_scrubbing = False
+        self._last_scrub_target = None
+        self._accept_after_seek = False
+        self._pause_selection_pending = False
+        self._time_edit_dirty = False
+        self._pending_frame_step = 0
+        self._pending_seek_time = None
+        self._wave_seek_target = None
+        self._wave_auto_follow = True
+        self._frame_generation += 1
+        self._cancel_frame_request()
+        self._cancel_prefetch()
+        self._selection_ready = False
+        self._timeline_active = True
+        self._timeline_last_sent = None
+        self._set_navigation_pending_appearance(not self._playing)
+
+    def _on_timeline_moved(self, milliseconds):
+        """Only the green player bar uses native preview/transport seeks."""
+        if self._closed:
+            return
+        target = max(0.0, min(milliseconds / 1000.0, self._duration))
+        if not self.timeline.isSliderDown():
+            # Programmatic/keyboard moves retain the established precise path.
+            self.seek_to(target)
+            return
+        if not self._timeline_active:
+            self._begin_timeline_seek(target)
+        elif self._playing and not self._timeline_can_keep_playing(target):
+            # A jump outside the prepared adjusted audio or loop cannot play
+            # the wrong audio. Switch to a paused preview and exact release.
+            self._pause_player()
+            self._begin_timeline_seek(target)
+        self._timeline_target = target
+        if not self._playing:
+            self._pending_seek_time = target
+            self._display_position()
+        if not self._timeline_seek_timer.isActive():
+            self._flush_timeline_seek()
+
+    def _flush_timeline_seek(self):
+        """Coalesce rapid movements; never run the precise frame worker here."""
+        target = self._timeline_target
+        if (self._closed or not self._timeline_active or target is None
+                or target == self._timeline_last_sent):
+            return
+        if self._playing:
+            self._timeline_last_sent = target
+            self._timeline_wait_frame = True
+            self._reference_audio_sync.reset()
+            self._dubbed_audio_sync.reset()
+            # MPV already tags seek generations and rejects stale samples.
+            # Qt's native transport seek needs no separate FFprobe process.
+            self._timeline_dispatch_target = target
+            try:
+                if self._mpv_video is not None:
+                    self._sync_mpv_playback(force=True, position=target)
+                self.player.setPosition(round(target * 1000))
+                if self._playing:
+                    self._sync_dubbed_audio(force=True)
+            finally:
+                self._timeline_dispatch_target = None
+        elif self._mpv_video is not None:
+            if self._video_index is not None and self._mpv_video.preview_seek(target):
+                self._timeline_last_sent = target
+        elif self._qt_ready and not self._qt_error:
+            self._timeline_last_sent = target
+            # Native Qt frame is a visual preview only. It never enters the
+            # exact frame cache or changes _selection_ready.
+            self.frame_view.accept_playback_frames = True
+            self.player.setPosition(round(target * 1000))
+        if self._timeline_active and self.timeline.isSliderDown():
+            self._timeline_seek_timer.start()
+
+    def _on_timeline_released(self):
+        if self._closed or not self._timeline_active:
+            return
+        target = self._timeline_target
+        if self._playing:
+            self._flush_timeline_seek()
+            # Keep waiting for the actual playback frame, not the requested
+            # slider position, before updating the timestamp/needle.
+            waiting = self._timeline_wait_frame and self._playing
+            self._cancel_timeline_seek()
+            self._timeline_wait_frame = waiting
+            return
+        self._cancel_timeline_seek()
+        if target is not None:
+            # Existing exact selection pipeline, including VFR PTS checks.
+            self.seek_to(target)
+            if self._seek_timer.isActive():
+                self._seek_now()
+
     def _on_wave_seek_requested(self, seconds):
         self.seek_to(seconds, from_waveform=True)
 
@@ -1911,6 +2267,11 @@ class VideoRefinementDialog(QDialog):
     def _on_wave_seek_finished(self):
         if self._closed:
             return
+        if self._mpv_scrubbing:
+            self._mpv_scrubbing = False
+            self._last_scrub_target = None
+            self._seek_now()
+            return
         if self._selection_ready:
             self._wave_seek_target = None
             self._display_position()
@@ -1919,16 +2280,34 @@ class VideoRefinementDialog(QDialog):
         else:
             self._seek_now()
 
-    def seek_to(self, seconds, *, from_playback=False, mark_edited=True, from_waveform=False):
+    def seek_to(self, seconds, *, from_playback=False, mark_edited=True, from_waveform=False,
+                follow_waveform=True):
         if self._closed:
             return
+        scrubbing = (from_waveform and self._mpv_video is not None
+                     and self._is_wave_seek_dragging())
+        if scrubbing and self._mpv_scrubbing:
+            # Coalesce motion events: do not cancel workers, pause audio or
+            # write diagnostic events for every pixel of the same gesture.
+            target = max(0.0, min(float(seconds), self._duration))
+            self._pending_seek_time = self._wave_seek_target = target
+            if self.selection_mode.currentIndex() == 1:
+                self._selected_time = target
+            self._display_position()
+            if not self._seek_timer.isActive():
+                self._seek_timer.start(100)
+            return
+        self._mpv_scrubbing = scrubbing
+        self._last_scrub_target = None
         self._diagnostic_action = f"Busca {'pela waveform' if from_waveform else 'no vídeo'}: {seconds!r} s"
+        record_event("preview.seek", target=seconds, from_waveform=from_waveform,
+                     file_path=self.file_path, dubbed_path=self.dubbed_path)
         if mark_edited:
             self.selectionEdited.emit()
         self._set_navigation_pending_appearance(True)
         self._pause_player()
         self._pause_selection_pending = from_playback
-        self._wave_auto_follow = True
+        self._wave_auto_follow = follow_waveform
         self._accept_after_seek = False
         self._time_edit_dirty = False
         self._pending_frame_step = 0
@@ -1943,6 +2322,11 @@ class VideoRefinementDialog(QDialog):
             self._selected_time = self._pending_seek_time
         self._selection_ready = False
         self._seek_timer.stop()
+        if scrubbing:
+            self._display_position()
+            self._show_initial_frame_loading()
+            self._seek_timer.start(100)
+            return
         if self._cached_frame(self._pending_seek_time, 0) is not None:
             self._seek_now()
             return
@@ -1950,19 +2334,53 @@ class VideoRefinementDialog(QDialog):
         self._show_initial_frame_loading()
         if not self._is_wave_seek_dragging():
             self._update_minimum_size()
-        self._seek_timer.start()
+        self._seek_timer.start(130)
 
     def _seek_now(self):
         if self._closed:
             return
         self._seek_timer.stop()
+        if self._mpv_scrubbing and self._mpv_video is not None and self._is_wave_seek_dragging():
+            target = self._pending_seek_time
+            if target is not None and target != self._last_scrub_target:
+                cached = self._cached_frame(target, 0)
+                if cached is not None and not self._mpv_video.preview_seek_pending():
+                    # Display only; no selected timestamp or confirmation.
+                    self._mpv_video.set_paused_image(cached["image"])
+                    self._last_scrub_target = target
+                elif self._video_index is None:
+                    # A primeira seleção exata ainda precisa identificar a faixa de vídeo.
+                    return
+                elif self._mpv_video.preview_seek(target):
+                    self._last_scrub_target = target
+                else:
+                    # The previous native seek is still in flight. Retain
+                    # just the latest target until it can accept another.
+                    self._seek_timer.start(100)
+            return
+        self._mpv_scrubbing = False
+        self._last_scrub_target = None
         if self._selection_ready and self._pending_seek_time is None:
             return
         target = self._pending_seek_time if self._pending_seek_time is not None else self._selected_time
+        if not getattr(self, "_reference_has_video", True):
+            self._selected_time = target
+            self._pending_seek_time = self._wave_seek_target = None
+            self._selection_ready = True
+            self._pause_selection_pending = False
+            self._select_audio_track()
+            self.player.setPosition(round(target * 1000))
+            self._set_navigation_pending_appearance(False)
+            self._display_position()
+            if self._accept_after_seek:
+                self._accept_after_seek = False
+                self._use_point()
+            return
         self._start_frame_request(target, 0)
 
     def _start_frame_request(self, position, direction):
         self._diagnostic_action = f"Leitura do quadro: {position!r} s; direção: {direction}"
+        record_event("preview.frame", position=position, direction=direction)
         self._pause_player()
         self._cancel_frame_request()
         self._frame_generation += 1
@@ -1986,7 +2404,7 @@ class VideoRefinementDialog(QDialog):
                 self._pending_cache_step = (position, direction)
                 return
         self._cancel_prefetch()
-        self._pending_frame_request = (generation, position, direction)
+        self._pending_frame_request = (generation, position, direction, None)
         self._launch_pending_frame_request()
 
     def _launch_pending_frame_request(self):
@@ -1996,16 +2414,20 @@ class VideoRefinementDialog(QDialog):
                 or self._frame_reader_workers or self._seek_timer.isActive()
                 or self._pending_frame_request is None):
             return
-        generation, position, direction = self._pending_frame_request
+        generation, position, direction, expected = self._pending_frame_request
         self._pending_frame_request = None
         if generation != self._frame_generation:
             return
-        worker_class = MpvFrameInfoWorker if self._mpv_video is not None else FramePreviewWorker
+        use_mpv = self._mpv_video is not None and expected is None
+        worker_class = MpvFrameInfoWorker if use_mpv else FramePreviewWorker
         worker = worker_class(self.file_path, position, direction)
         self._frame_worker = worker
         self._track_frame_reader(worker)
-        callback = self._on_mpv_frame_info if self._mpv_video is not None else self._on_frame_ready
-        worker.ready.connect(lambda result: callback(generation, result))
+        if expected is not None:
+            worker.ready.connect(lambda result: self._on_recovered_mpv_frame(generation, expected, result))
+        else:
+            callback = self._on_mpv_frame_info if use_mpv else self._on_frame_ready
+            worker.ready.connect(lambda result: callback(generation, result))
         worker.failed.connect(lambda error: self._on_frame_error(generation, error))
         worker.start()
 
@@ -2096,7 +2518,9 @@ class VideoRefinementDialog(QDialog):
             self._seek_now()
 
     def step_frame(self, direction):
-        if (self._closed or self._frame_worker is not None or self._seek_timer.isActive()
+        if (self._closed or getattr(self, "_timeline_active", False)
+                or self._mpv_scrubbing or self._mpv_pending_frame is not None
+                or self._frame_worker is not None or self._seek_timer.isActive()
                 or self._pending_cache_step is not None or self._pending_frame_request is not None):
             return
         self.selectionEdited.emit()
@@ -2177,9 +2601,6 @@ class VideoRefinementDialog(QDialog):
                                       _t(action + ("_timestamp_tip" if timestamp else "_frame_tip")))
         if self.wave_status.text() in (_t("wave_hint"), _t("wave_hint_timestamp")):
             self.wave_status.setText(_t("wave_hint_timestamp" if timestamp else "wave_hint"))
-        self.waveform.setToolTip(_t("wave_tip_timestamp" if timestamp else "wave_tip"))
-        if self.btn_loop.isChecked():
-            self.waveform.setToolTip(_t("loop_tip"))
 
     def _loop_bounds(self):
         if not self.btn_loop.isChecked():
@@ -2220,8 +2641,6 @@ class VideoRefinementDialog(QDialog):
                        if selection is not None else _t("loop_hint"))
         self.btn_loop.setToolTip(_t("loop_tip") + ("\n" + description if enabled else ""))
         self.btn_loop.setAccessibleName(description if enabled else _t("loop"))
-        self.waveform.setToolTip(_t("loop_tip") if enabled else
-                                 _t("wave_tip_timestamp" if self.selection_mode.currentIndex() == 1 else "wave_tip"))
         if enabled or self.wave_status.text().startswith(_t("loop") + ":"):
             self.wave_status.setText(description if enabled else
                                      _t("wave_hint_timestamp" if self.selection_mode.currentIndex() == 1 else "wave_hint"))
@@ -2294,6 +2713,8 @@ class VideoRefinementDialog(QDialog):
             self._loop_restarting = False
 
     def _on_time_edited(self, text):
+        self._mpv_scrubbing = False
+        self._last_scrub_target = None
         self.selectionEdited.emit()
         self._set_navigation_pending_appearance(False)
         self._pause_player()
@@ -2320,6 +2741,8 @@ class VideoRefinementDialog(QDialog):
             player.pause()
 
     def _pause_player(self):
+        if hasattr(self, "_timeline_seek_timer"):
+            self._cancel_timeline_seek()
         self._reference_audio_sync.reset()
         self._dubbed_audio_sync.reset()
         was_playing = self._playing
@@ -2330,6 +2753,7 @@ class VideoRefinementDialog(QDialog):
         self._loop_timer.stop()
         self._loop_restart_timer.stop()
         self._mpv_sync_timer.stop()
+        self._audio_session_timer.stop()
         if self._mpv_video is not None:
             self._mpv_video.pause()
         self.frame_view.accept_playback_frames = False
@@ -2338,9 +2762,11 @@ class VideoRefinementDialog(QDialog):
             self._pause_media_player(self._dubbed_player, assume_playing=was_playing)
         if was_playing:
             self._dubbed_seek_target = None
+            self.dual_waveform.queue(continuing=True)
         self.btn_play.set_control_action("play", _t("play"))
 
     def _toggle_play(self):
+        record_event("preview.play.toggle", playing=self._playing, position=self._selected_time)
         if self._closed or not self._qt_ready or self._qt_error or self._time_edit_dirty:
             return
         self.selectionEdited.emit()
@@ -2349,6 +2775,9 @@ class VideoRefinementDialog(QDialog):
             self.seek_to(position, from_playback=True)
             return
         play_target = self._pending_seek_time if self._pending_seek_time is not None else self._selected_time
+        self._cancel_timeline_seek()
+        self._mpv_scrubbing = False
+        self._last_scrub_target = None
         self._wave_auto_follow = True
         self._set_navigation_pending_appearance(False)
         self._cancel_prefetch()
@@ -2377,6 +2806,7 @@ class VideoRefinementDialog(QDialog):
         self.player.setPosition(round(play_target * 1000))
         self._select_audio_track()
         self._playing = True
+        self.dual_waveform.stop_background()
         self._pause_requests.discard(self.player)
         self.player.play()
         if self._mpv_video is not None:
@@ -2386,10 +2816,13 @@ class VideoRefinementDialog(QDialog):
         if bounds is not None:
             self._loop_timer.start()
         self._sync_dubbed_audio(force=True)
+        self._schedule_audio_session_restore()
         self.btn_play.set_control_action("pause", _t("pause"))
         self._display_position()
 
     def _on_player_position(self, milliseconds):
+        if getattr(self, "_timeline_dispatch_target", None) is not None:
+            return
         if (self._loop_seek_bounds is not None
                 and self._loop_seek_bounds[0] <= milliseconds < self._loop_seek_bounds[1]):
             self._loop_seek_confirmed = True
@@ -2398,6 +2831,8 @@ class VideoRefinementDialog(QDialog):
         if self._mpv_video is not None:
             return
         if self._check_loop_boundary():
+            return
+        if getattr(self, "_timeline_wait_frame", False):
             return
         self._sync_dubbed_audio()
         if self.selection_mode.currentIndex() == 0:
@@ -2410,8 +2845,11 @@ class VideoRefinementDialog(QDialog):
         self._display_position()
 
     def _on_playback_frame(self, seconds):
+        if getattr(self, "_timeline_dispatch_target", None) is not None:
+            return
         if (self._closed or not self._playing
-                or (self._mpv_video is None and self.selection_mode.currentIndex() != 0)):
+                or (self._mpv_video is None and self.selection_mode.currentIndex() != 0
+                    and not getattr(self, "_timeline_wait_frame", False))):
             return
         if self._check_loop_boundary():
             return
@@ -2423,6 +2861,7 @@ class VideoRefinementDialog(QDialog):
         position = (self._playback_position_ms() / 1000.0
                     if self._mpv_video is not None and self.selection_mode.currentIndex() == 1
                     else seconds)
+        self._timeline_wait_frame = False
         self._selected_time = min(self._duration, max(0.0, position))
         self.status.setText(self._mpv_notice)
         self._display_position()
@@ -2481,11 +2920,13 @@ class VideoRefinementDialog(QDialog):
             return
         report_temporal_failure(self, "Player de referência", f"{error}: {message}")
         self._qt_error = True
+        self._cancel_timeline_seek()
         self._playing = False
         self._loop_seek_bounds = None
         self._loop_timer.stop()
         self._loop_restart_timer.stop()
         self._mpv_sync_timer.stop()
+        self._audio_session_timer.stop()
         if self._mpv_video is not None:
             self._mpv_video.pause()
         if self._dubbed_player is not None:
@@ -2509,6 +2950,7 @@ class VideoRefinementDialog(QDialog):
             # A remoção de um fone pode deixar o sistema sem saída por um
             # instante. Aguarda a próxima notificação sem parar o vídeo.
             self._audio_output_unavailable = True
+            self._audio_session_timer.stop()
             return
         output = self.audio_output
         if output.device().id() != device.id():
@@ -2524,7 +2966,25 @@ class VideoRefinementDialog(QDialog):
             self.audio_output = replacement
             active_player.setAudioOutput(replacement)
             output.deleteLater()
+        else:
+            return
         self._audio_output_unavailable = False
+        self._schedule_audio_session_restore()
+
+    def _schedule_audio_session_restore(self):
+        if sys.platform == "win32" and self._playing and not self._audio_output_unavailable:
+            self._audio_session_timer.start()
+
+    @Slot()
+    def _restore_audio_session(self):
+        # O Qt pode começar a tocar antes de o mixer criar a sessão da saída.
+        if self._closed or not self._playing or self._audio_output_unavailable:
+            self._audio_session_timer.stop()
+            return
+        output = self.audio_output
+        if (self._active_audio_player().audioOutput() is output
+                and restore_windows_audio_session(bytes(output.device().id()))):
+            self._audio_session_timer.stop()
 
     def _select_audio_track(self):
         if not self._closed and self._mpv_video is not None:
@@ -2640,6 +3100,7 @@ class VideoRefinementDialog(QDialog):
     def _on_audio_source_changed(self, index):
         if self._closed:
             return
+        record_event("preview.audio_source", index=index)
         self._dubbed_seek_target = None
         self._reference_audio_sync.reset()
         self._dubbed_audio_sync.reset()
@@ -2658,6 +3119,7 @@ class VideoRefinementDialog(QDialog):
                 self._dubbed_player.setAudioOutput(None)
             self.player.setAudioOutput(self.audio_output)
             self._sync_reference_audio(force=True)
+        self._schedule_audio_session_restore()
         self.dual_waveform.refresh()
         self.wave_status.setText(_t("wave_hint_timestamp"
                                     if self.selection_mode.currentIndex() == 1 else "wave_hint"))
@@ -2669,11 +3131,13 @@ class VideoRefinementDialog(QDialog):
         if not visible and remember_sizes:
             self._waveform_split_sizes = list(sizes)
         self.wave_panel.setVisible(visible)
-        for control in (self.wave_footer, self.gain_label, self.gain, self.wave_status):
+        for control in (self.wave_footer, self.wave_status):
             control.setVisible(visible and not (self._embedded and control is self.wave_status))
         for button in (self.btn_zoom_out, self.btn_zoom_in):
             button.show()
             button.setEnabled(visible)
+        if self.btn_pause_magnet is not None:
+            self.btn_pause_magnet.setEnabled(visible)
         self.wave_region.layout().invalidate()
         self.wave_region.layout().activate()
         if visible:
@@ -2694,14 +3158,26 @@ class VideoRefinementDialog(QDialog):
             sizes[1] = height
             self.preview_splitter.setSizes(sizes)
 
+    def preferred_waveform_visibility(self):
+        return str(self._settings.value(self.WAVEFORM_SETTING, True)).lower() in ("true", "1", "yes")
+
+    def set_layout_waveform_visibility(self, visible):
+        self._applying_layout_waveform_visibility = True
+        try:
+            self.show_waveform.setChecked(visible)
+        finally:
+            self._applying_layout_waveform_visibility = False
+
     def _toggle_waveform(self, visible):
         self._set_waveform_layout_visible(visible)
-        self._settings.setValue(self.WAVEFORM_SETTING, visible)
+        if not self._applying_layout_waveform_visibility:
+            self._settings.setValue(self.WAVEFORM_SETTING, visible)
         if visible:
             self._wave_failed_starts.clear()
             self._wave_errors.clear()
             for lane in self.dual_waveform.lanes:
-                lane.errors.clear()
+                lane.retry()
+            self.dual_waveform.refresh_splices()
             self._queue_waveform()
         else:
             self._wave_timer.stop()
@@ -2710,7 +3186,7 @@ class VideoRefinementDialog(QDialog):
 
     def _queue_waveform(self, *args):
         if not self._closed and self.show_waveform.isChecked():
-            self._wave_timer.start()
+            self._wave_timer.start(self.WAVE_DEBOUNCE_MS)
 
     def prepare_initial_waveform(self):
         """Inicia a leitura inicial em segundo plano, sem esperar o debounce."""
@@ -2813,6 +3289,8 @@ class VideoRefinementDialog(QDialog):
         self._wave_timer.start()
 
     def _use_point(self):
+        if getattr(self, "_timeline_active", False):
+            return
         if self._playing:
             position = self._playback_position_ms() / 1000.0
             self.seek_to(position, from_playback=True)
@@ -2837,22 +3315,26 @@ class VideoRefinementDialog(QDialog):
             self.accept()
 
     def done(self, result):
+        record_event("preview.close", result=result, file_path=self.file_path)
         self._finish_fullscreen_transition()
         if not self._closed:
             self._closed = True
+            self._cancel_timeline_seek()
             self.audio_source.setCurrentIndex(0)
             self.audio_meter.shutdown()
             self._volume_tip_timer.stop()
             self._loop_timer.stop()
             self._loop_restart_timer.stop()
             self._mpv_sync_timer.stop()
+            self._audio_session_timer.stop()
             if self._mpv_video is not None:
                 self._mpv_video.shutdown()
                 self._mpv_video = None
             set_mpv_tooltip_window(self.window(), False)
             self._mpv_pending_frame = None
             self._hide_timeline_preview()
-            self._thumbnail_reader.close()
+            if self._thumbnail_reader is not None:
+                self._thumbnail_reader.close()
             self._thumbnail_cache.clear()
             self._set_navigation_pending_appearance(False)
             self._media_devices.audioOutputsChanged.disconnect(self._follow_default_audio_output)

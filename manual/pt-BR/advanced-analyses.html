@@ -1,0 +1,55 @@
+<h1>Análises avançadas</h1>
+<p>Quando a defasagem muda ao longo do arquivo, use uma das análises abaixo no Sincronizador. Ambas aceitam referência de vídeo ou somente de áudio.</p>
+<ul>
+  <li><a href="help:introduction.temporal">Análise Temporal</a> ajuda a entender como a diferença de sincronia evolui do início ao fim.</li>
+  <li><a href="help:introduction.segmented">Análise Segmentada</a> ajuda a revisar quebras entre trechos, como quando a dublagem está alinhada antes de uma cena e passa a ficar adiantada ou atrasada depois dela.</li>
+</ul>
+
+<p><img src="help-image:waveforms" width="870" alt="As duas faixas na revisão de sincronia"></p>
+<p class="figure-caption">Use a faixa superior como referência e confira os ajustes na inferior.</p>
+
+<h2>O que observar ao comparar as faixas</h2>
+<ul>
+  <li><b>Defasagem constante.</b> Um som ocorre na dublagem com uma diferença parecida no início, no meio e no fim. Esse desvio de tempo também é chamado de <i>delay</i> ou <i>offset</i>.</li>
+  <li><b>Quebra de sincronia.</b> A diferença muda de uma vez e passa a outro valor. Uma edição entre duas versões da mesma cena pode produzir esse comportamento.</li>
+  <li><b>Deriva de velocidade.</b> A diferença cresce ou diminui aos poucos. Uma dublagem pode começar alinhada e se afastar cada vez mais da referência. Esse caso pede uma verificação da velocidade.</li>
+</ul>
+<p>Um <b>checkpoint</b> marca um ponto de revisão. Na coluna <b>Correção</b>, um valor positivo acrescenta tempo à dublagem e um valor negativo retira tempo. Os valores podem aparecer em milissegundos. 1.000 ms equivalem a 1 segundo.</p>
+<p>Use o <b>Áudio original</b> como referência de escuta e comparação. As quebras, correções e movimentações são aplicadas à <b>Dublagem ajustada</b>.</p>
+
+<h2><a name="getting-started.thresholds"></a>Configurar a variação mínima</h2>
+<p><img src="help-image:analysis-limits" width="565" alt="Cartão Análise com os limites da Temporal e da Segmentada"></p>
+<p class="figure-caption">Cada motor possui seus próprios limites positivo e negativo. Use Aplicar limites para gravar a escolha.</p>
+
+<p>A variação mínima define a partir de que tamanho uma mudança de defasagem entra na detecção do motor. Um valor menor torna a análise mais sensível a mudanças pequenas. Um valor maior concentra a revisão nas mudanças maiores.</p>
+<ol>
+  <li>Na aba <b>Configurações</b>, procure o cartão <b>Análise</b>.</li>
+  <li>Em <b>Variação Temporal</b> ou <b>Variação Segmentada</b>, ajuste os campos <b>Positiva</b> e <b>Negativa</b> do motor em uso. Os campos correspondem às mudanças que levam a atrasar ou adiantar a dublagem.</li>
+  <li>Escolha <b>ms</b> ou <b>s</b> em cada campo. Por exemplo, 100 ms e 0,100 s representam a mesma duração.</li>
+  <li>Clique em <b>Aplicar limites</b>. A confirmação <b>Limites salvos para as próximas análises.</b> indica que os valores serão usados na próxima execução.</li>
+</ol>
+<p><b>Padrões</b> preenche os valores originais do motor no cartão. Na Temporal, são +100 ms e -50 ms. Na Segmentada, são +70 ms e -50 ms. Use <b>Aplicar limites</b> para gravar os valores restaurados. Com as dicas habilitadas, passe o ponteiro sobre um campo para consultar os valores permitidos.</p>
+
+<h2><a name="getting-started.analysis"></a>Iniciar e conferir a análise</h2>
+<ol>
+  <li>Volte ao <b>Sincronizador</b> e clique em <b>Análise Temporal</b> ou <b>Análise Segmentada</b>. Acompanhe o progresso na janela principal. Para interromper o cálculo, clique em <b>Cancelar</b> enquanto ele estiver em execução.</li>
+  <li>Ao abrir a revisão, consulte o <b>Gráfico de sincronização</b> e a tabela <b>CheckPoints</b>. Um ponto detectado indica onde vale conferir a dublagem. Selecione o checkpoint e escute os dois lados do ponto.</li>
+  <li>No player, alterne entre <b>Áudio original</b> e <b>Dublagem ajustada</b> quando a faixa ajustada estiver disponível. Compare sons reconhecíveis, como o começo de uma fala ou o ruído de uma porta, no início, no meio e perto do fim.</li>
+  <li>Use os controles de revisão liberados para acertar a região necessária. Quando terminar a conferência, abra <b>Sincronizar</b> e escolha uma opção de saída disponível.</li>
+</ol>
+<p>Uma revisão com a tabela vazia ainda permite conferir a escuta. Na Temporal, a janela pode exibir o aviso <b>Nenhuma quebra de sincronia detectada</b> ou informar que a correção automática está indisponível. Na Segmentada, um diagnóstico de velocidade pode abrir o relatório no lugar da revisão.</p>
+<p>Com <b>Análise completa</b> marcada no cartão <b>Análise</b>, o botão <b>Analisar Sincronia</b> começa pela verificação de quebras. Quando encontra pontos para corrigir, abre a revisão. Quando o resultado vem sem quebras, segue para a análise do Sincronizador. Use os botões dos motores para iniciar diretamente a análise escolhida.</p>
+
+<h2><a name="getting-started.speed"></a>Diagnóstico de diferença de velocidade</h2>
+<p><img src="help-image:speed-report" width="870" alt="Relatório segmentado que pede correção de velocidade"></p>
+<p class="figure-caption">O relatório de velocidade aparece antes da revisão de checkpoints quando o motor exige corrigir a velocidade.</p>
+
+<p>Quando a Segmentada identifica uma diferença contínua de velocidade que precisa de correção, ela mostra o diagnóstico e o gráfico. Se a medição corresponder a uma conversão conhecida, o gráfico informa primeiro o FPS da <b>Referência</b>, depois o FPS estimado da <b>Dublagem</b>. Em outros casos, mostra o fator medido e o percentual.</p>
+<ol>
+  <li>Volte ao <b>Sincronizador</b> com os dois arquivos carregados. Se <b>Análise completa</b> estiver marcada, desmarque-a em <b>Configurações</b> para iniciar a análise de velocidade diretamente.</li>
+  <li>Clique em <b>Analisar Sincronia</b> e confira o diagnóstico de velocidade. Quando ele indicar correção, abra <b>Sincronizar Áudio</b>. Em <b>Escolha do Filtro de Áudio</b>, selecione o filtro e mude a opção para <b>Apenas ajustar a velocidade do áudio.</b> Confirme e revise o fator em <b>Ajuste de Velocidade</b> antes de gerar a faixa.</li>
+  <li>Carregue o áudio gerado em <b>Dublagem</b>, mantenha a mesma referência e repita a <b>Análise Segmentada</b> para conferir as quebras que restaram.</li>
+</ol>
+<p>Se o gráfico aparecer dentro da revisão de checkpoints e mostrar uma estimativa de velocidade, use-a como diagnóstico adicional. A janela de bloqueio pede explicitamente que a velocidade seja corrigida no Sincronizador.</p>
+
+<p><a href="help:interface">Localizar os painéis e controles da revisão</a></p>

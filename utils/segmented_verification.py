@@ -1,14 +1,42 @@
 """Conferência da faixa montada e relatório das duas réguas de tempo."""
 import json
-import os
+import math
 import subprocess
-from pathlib import Path
-from uuid import uuid4
+from fractions import Fraction
 
 from utils import ffmpeg_tools
 from utils.process_control import run_cancellable
 from utils.segmented_localization import LocalAudio, match
 from utils.segmented_texts import tr
+
+
+def mkvmerge_audio_trim(path, offset, expected_duration, unit_seconds, cancel_cb=None):
+    """Reconcilia a montagem com o primeiro bloco que o atraso negativo deixa no MKV."""
+    result = run_cancellable(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-read_intervals", "%+#1",
+         "-show_entries", "stream=start_time,time_base:packet=duration_time", "-of", "json", path],
+        capture_output=True, check=True, timeout=30, cancel_check=cancel_cb,
+        creationflags=ffmpeg_tools._creationflags())
+    message = tr("seam_validation_mux_trim")
+    try:
+        data = json.loads(result.stdout)
+        stream = data["streams"][0]
+        first = float(stream["start_time"])
+        tick = float(Fraction(stream["time_base"]))
+        packet = data["packets"][0]
+        frame = float(packet["duration_time"]) if packet.get("duration_time") not in (None, "N/A") else 0.
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as error:
+        raise ValueError(message) from error
+
+    # O MKV pode juntar várias amostras PCM em um bloco. A sobra precisa
+    # caber em um bloco, à precisão da linha de tempo do contêiner.
+    discarded = first - offset
+    if (not all(math.isfinite(value) for value in (first, tick, frame))
+            or tick <= 0. or frame < 0.
+            or not 0. <= first < max(unit_seconds, frame) + tick
+            or not 0. < discarded < expected_duration):
+        raise ValueError(message)
+    return {"offset_seconds": offset, "first_audio_time": first, "discarded_seconds": discarded}
 
 
 def validate_decode(path, expected_duration, unit_seconds, cancel_cb=None):
@@ -91,17 +119,6 @@ def map_rulers(info, mux_offset, dub_origin, ref_origin, segments):
     return report
 
 
-def save_report(output, report):
-    path=Path(str(output)+".sincronia.json")
-    temporary=path.with_name('.'+uuid4().hex+'.json')
-    try:
-        temporary.write_text(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),encoding="utf-8")
-        os.replace(temporary,path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return str(path)
-
-
 def assess_alignment(report):
     """Separa integridade da montagem de evidência de alinhamento sonoro."""
     checks = report.get("alignment", [])
@@ -126,6 +143,15 @@ def _time(t):
 
 def describe_report(report):
     lines=[tr("seam_report_title")]
+    trim = report.get("mux_trim")
+    if trim:
+        lines.append(tr("seam_report_trim").format(
+            discarded=_time(trim["discarded_seconds"]), first=_time(trim["first_audio_time"])))
+    decode = report.get("decode")
+    if decode:
+        lines.append(tr("seam_report_decode").format(
+            actual=_time(decode["decoded_duration"]), expected=_time(decode["expected_duration"]),
+            error=f'{decode["duration_error_ms"]:.3f}'))
     for n,e in enumerate(report["edits"],1):
         lines.append(tr("seam_report_edit").format(n=n,v0=_time(e["video_start"]),v1=_time(e["video_end"]),
                      d0=_time(e["dub_start"]),d1=_time(e["dub_end"]),error=f'{e["cumulative_error_ms"]:.3f}'))
@@ -148,6 +174,8 @@ def describe_report(report):
 def describe_localization(segment):
     loc=segment.get("localizacao",{})
     if not loc.get("accepted"):
+        if loc.get("reason") == "contradicted_alignment":
+            return tr("seam_location_contradicted")
         return tr("seam_location_approximate")
     origin_d=segment.get("inicio_dub",0.)
     origin_v=segment.get("inicio_ref",0.)

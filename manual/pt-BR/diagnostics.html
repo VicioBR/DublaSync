@@ -1,0 +1,26 @@
+<h1>Lip-Sync e Log de Eventos</h1>
+<p>Use <b>Lip-Sync</b> como referência de percepção. Durante uma operação, consulte o <b>Log de Eventos</b> para acompanhar o processamento e verificar o resultado.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <p><a href="#diagnostics.lipsync">Consultar os limiares de Lip-Sync</a></p>
+  <p><a href="#diagnostics.log">Ler o Log de Eventos e o histórico</a></p>
+</td></tr></table>
+
+<h2><a name="diagnostics.lipsync"></a>Consultar os limiares de Lip-Sync</h2>
+<p><img src="help-image:app-lipsync" width="885" alt="Aba Lip-Sync com orientação sobre áudio adiantado, áudio atrasado e tabelas de percepção"></p>
+<p class="figure-caption">A aba reúne uma tabela de percepção e outra de qualidade em pós-produção.</p>
+<ol>
+  <li>Abra <b>Lip-Sync</b> para consultar os valores. A seção de percepção da aba indica valores aproximados de -45 ms para áudio adiantado e +125 ms para áudio atrasado. Considere o sentido do desvio ao comparar um resultado com a tabela.</li>
+  <li>Role até a tabela de pós-produção para comparar a ordem de grandeza de um desvio medido, em milissegundos. Por exemplo, 30 ms adiantados em uma fala merecem uma conferência diferente de um atraso que cresce a cada cena.</li>
+  <li>Volte à análise e confira a fala com um evento visual claro. Use a comparação no <a href="help:player.audio">player da revisão</a> e ajuste somente a faixa <b>Dublagem ajustada</b>. Os limiares da aba servem para consulta e os limites dos motores são definidos separadamente em <a href="help:settings.analysis">Configurações</a>.</li>
+</ol>
+
+<h2><a name="diagnostics.log"></a>Ler o Log de Eventos e o histórico</h2>
+<p><img src="help-image:app-log" width="1050" alt="Log de Eventos com os botões para abrir a pasta do SyncLog e o histórico salvo numerados"></p>
+<p class="figure-caption">O log acompanha a sessão, e os controles do rodapé dão acesso ao histórico no disco.</p>
+<ol>
+  <li><b>Abrir pasta do SyncLog</b> abre a pasta do histórico quando está disponível.</li>
+  <li><b>Abrir histórico salvo</b> abre o arquivo de histórico quando existe conteúdo persistido. O rodapé informa se o histórico está disponível ou se houve erro na gravação.</li>
+</ol>
+<p>Durante uma falha de exportação, localize a operação pelo nome da mídia e confira a última etapa indicada. Diferencie erro de leitura da fonte, resultado inconclusivo e falha ao preparar ou gravar a saída. Em um lote, procure a linha do item para conferir se os demais concluíram.</p>
+<p>O histórico salvo segue a política de retenção em <a href="help:settings.storage">Armazenamento e cache</a>. Para preservar um diagnóstico de uma operação específica antes de limpar o histórico, copie o trecho correspondente.</p>

@@ -2,21 +2,48 @@
 
 import math
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QSizePolicy
 
 from ui.styles import tema_cobalto_ativo
+from ui.widgets.chart_view import ZoomableChart
 from utils.core_logic import format_time
+from utils.fps_catalog import FPS_CONVERSIONS, format_fps
 from utils.number_format import format_milliseconds
 from utils.segmented_texts import tr
+from utils.translations import get_idioma
 
 
-class SegmentedChartWidget(QWidget):
+def speed_adjustment_text(diagnosis, reference_fps):
+    confirmed = diagnosis.get("requires_speed_correction")
+    factor = diagnosis.get("speed_factor") if confirmed else diagnosis.get("estimated_speed_factor")
+    if factor is None or not math.isfinite(factor) or factor <= 0:
+        return tr("segmentada_grafico_velocidade_inconclusiva") if diagnosis else ""
+    decimal = "." if get_idioma() == "en" else ","
+    percent = f"{(factor - 1) * 100:+.3f}".replace(".", decimal)
+    # 23,976 e 24 ficam separados no FPS de referência. Na razão,
+    # a tolerância é menor que a diferença entre 24/23,976 e 1.
+    candidates = [conversion for conversion in FPS_CONVERSIONS
+                  if abs(float(conversion.target_fps) - reference_fps) < .01
+                  and (conversion.value - 1) * (factor - 1) > 0
+                  and abs(conversion.value - factor) <= .0002]
+    if len(candidates) == 1:
+        conversion = candidates[0]
+        return tr("segmentada_grafico_fps").format(
+            reference=format_fps(conversion.target_fps).replace(".", decimal),
+            dubbed=format_fps(conversion.source_fps).replace(".", decimal),
+            percent=f"{(conversion.value - 1) * 100:+.3f}".replace(".", decimal))
+    return tr("segmentada_grafico_fator").format(
+        factor=f"{factor:.6f}".replace(".", decimal), percent=percent)
+
+
+class SegmentedChartWidget(ZoomableChart):
     def __init__(self, parent=None, is_dark=True):
-        super().__init__(parent)
-        self.is_dark = bool(is_dark)
+        super().__init__(parent, is_dark)
         self._points = []
+        self._speed_diagnosis = {}
+        self._reference_fps = 0.0
         self._point_validity = []
         self._anchors = []
         self._initial_delay = None
@@ -28,22 +55,18 @@ class SegmentedChartWidget(QWidget):
         self._selected = None
         self._pan_origin = None
         self._dragging = False
-        self._wheel_enabled = False
         self.setMinimumSize(560, 260)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
-        self.setProperty("checkpointLocalWheel", False)
         self.setToolTip(tr("segmentada_grafico_dica"))
         self.setAccessibleName(tr("segmentada_grafico_titulo"))
-        QApplication.instance().installEventFilter(self)
 
-    def set_theme(self, is_dark):
-        self.is_dark = bool(is_dark)
-        self.update()
-
-    def set_data(self, result):
+    def set_data(self, result, *, reference_fps=0.0):
         """Conserva as medições e os níveis detectados, inclusive após revisão manual."""
+        self._speed_diagnosis = result.get("diagnostico", {})
+        self._reference_fps = reference_fps or 0.0
+        speed = self.speed_adjustment()
+        self.setAccessibleDescription(speed)
         reference_start = float(result.get("inicio_ref", 0.0))
         segments = result.get("trechos", [])
         points = result.get("pontos", [])
@@ -69,6 +92,7 @@ class SegmentedChartWidget(QWidget):
         self._point_validity = [status for _time, _delay, status in entries]
         self._initial_delay = (
             float(segments[0]["nivel"]) + reference_start if segments else None)
+        self.set_zoom_available(self._initial_delay is not None or bool(self._points))
         self._anchors = []
         for row, ((cut, _jump), before, after) in enumerate(
                 zip(result.get("ops", []), segments, segments[1:])):
@@ -97,10 +121,15 @@ class SegmentedChartWidget(QWidget):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self._hit_points = []
         tip = tr("segmentada_grafico_dica")
+        if speed:
+            tip = f"{speed}\n\n{tip}"
         if None in self._point_validity:
             tip += "\n\n" + tr("segmentada_grafico_reanalisar")
         self.setToolTip(tip)
         self.update()
+
+    def speed_adjustment(self):
+        return speed_adjustment_text(self._speed_diagnosis, self._reference_fps)
 
     def _nearest_point(self, position):
         # As referências de quebra têm prioridade quando coincidem com uma medição.
@@ -121,7 +150,8 @@ class SegmentedChartWidget(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
-        if self._plot_rect.contains(event.position()):
+        if inside_plot:
+            self.stop_zoom_animation()
             self._pan_origin = (event.position(), self._view_start,
                                 self._view_span, self._plot_rect.width())
             self._dragging = False
@@ -169,54 +199,16 @@ class SegmentedChartWidget(QWidget):
             if (position - origin).manhattanLength() < QApplication.startDragDistance():
                 return
             self._dragging = True
+        if span >= self._duration:
+            return
         offset = (origin.x() - position.x()) / width * span
         self._view_start = max(0.0, min(self._duration - span, start + offset))
-        self._hit_points = []
+        self._clear_chart_hits()
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
         self.update()
 
-    def wheelEvent(self, event):
-        if (not self._wheel_enabled or not self.hasFocus()
-                or not self._plot_rect.contains(event.position())):
-            event.ignore()
-            return
-        delta = event.angleDelta().y() or event.pixelDelta().y()
-        if not delta:
-            event.ignore()
-            return
-        if self._pan_origin is not None:
-            event.accept()
-            return
-        fraction = (event.position().x() - self._plot_rect.left()) / self._plot_rect.width()
-        time = self._view_start + fraction * self._view_span
-        factor = 1.25 ** (max(-1200, min(1200, delta)) / 120.0)
-        span = max(1.0, min(self._duration, self._view_span / factor))
-        self._view_start = max(0.0, min(self._duration - span, time - fraction * span))
-        self._view_span = span
-        self._hit_points = []
-        self.setCursor(Qt.CursorShape.ArrowCursor)
-        self.update()
-        event.accept()
-
-    def _set_wheel_enabled(self, enabled):
-        self._wheel_enabled = bool(enabled)
-        self.setProperty("checkpointLocalWheel", self._wheel_enabled)
-
-    def focusOutEvent(self, event):
-        self._set_wheel_enabled(False)
-        super().focusOutEvent(event)
-
-    def hideEvent(self, event):
-        self._set_wheel_enabled(False)
-        super().hideEvent(event)
-
-    def eventFilter(self, watched, event):
-        # Rótulos sem foco também desativam o zoom quando recebem um clique.
-        if self._wheel_enabled and event.type() == QEvent.Type.MouseButtonPress:
-            if watched is not self and (not isinstance(watched, QWidget)
-                                        or not self.isAncestorOf(watched)):
-                self._set_wheel_enabled(False)
-        return super().eventFilter(watched, event)
+    def _clear_chart_hits(self):
+        self._hit_points.clear()
 
     @staticmethod
     def _delay_text(delay):
@@ -295,16 +287,17 @@ class SegmentedChartWidget(QWidget):
             stats = [(tr("segmentada_grafico_validas_contagem").format(
                 n=valid, total=len(self._points)), green), (discarded, red)]
         stats_width = max(metrics.horizontalAdvance(label) for label, _color in stats) + 4
+        stats_right = self.width() - 14 - self.zoom_header_width()
         for row, (label, color) in enumerate(stats):
             painter.setPen(QColor(color))
-            painter.drawText(QRectF(self.width() - stats_width - 14, 2 + row * 15, stats_width, 15),
+            painter.drawText(QRectF(stats_right - stats_width, 2 + row * 15, stats_width, 15),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, label)
         title_font = QFont(font)
         title_font.setPointSize(9)
         title_font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(title_font)
         painter.setPen(QColor(text))
-        title_width = max(0, self.width() - stats_width - 40)
+        title_width = max(0, stats_right - stats_width - 26)
         title = painter.fontMetrics().elidedText(
             tr("segmentada_grafico_titulo"), Qt.TextElideMode.ElideRight, title_width)
         painter.drawText(QRectF(12, 2, title_width, 26), Qt.AlignmentFlag.AlignVCenter, title)
@@ -322,14 +315,19 @@ class SegmentedChartWidget(QWidget):
                 self._draw_checkpoint(painter, center, color, False)
             else:
                 painter.setPen(QPen(QColor(color), 2))
-                painter.drawLines([QPointF(x, 45), QPointF(x + 6, 45),
-                                   QPointF(x + 6, 45), QPointF(x + 6, 40),
-                                   QPointF(x + 6, 40), QPointF(x + 12, 40)])
+                painter.drawLines([QPointF(x, center.y() + 2), QPointF(x + 6, center.y() + 2),
+                                   QPointF(x + 6, center.y() + 2), QPointF(x + 6, center.y() - 3),
+                                   QPointF(x + 6, center.y() - 3), QPointF(x + 12, center.y() - 3)])
             painter.setPen(QColor(text))
             width = metrics.horizontalAdvance(label)
             painter.drawText(QRectF(x + 18, 33, width + 2, 20),
                              Qt.AlignmentFlag.AlignVCenter, label)
             x += width + 36
+        speed = self.speed_adjustment()
+        available = self.width() - x - 14
+        if speed and available > 0:
+            painter.drawText(QRectF(x, 33, available, 20), Qt.AlignmentFlag.AlignVCenter,
+                             metrics.elidedText(speed, Qt.TextElideMode.ElideRight, available))
         if self._initial_delay is None and not self._points:
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr("segmentada_grafico_vazio"))
             return
@@ -362,6 +360,7 @@ class SegmentedChartWidget(QWidget):
             return
         self._plot_rect = plot
         view_end = self._view_start + self._view_span
+        visible_start, visible_end = max(0.0, self._view_start), min(self._duration, view_end)
 
         def mx(time):
             return plot.left() + (time - self._view_start) / self._view_span * plot.width()
@@ -383,8 +382,8 @@ class SegmentedChartWidget(QWidget):
         time_steps = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
         step = next((value for value in time_steps if value >= target_step),
                     3600 * math.ceil(target_step / 3600))
-        time = math.ceil(self._view_start / step) * step
-        while time <= view_end:
+        time = math.ceil(visible_start / step) * step
+        while time <= visible_end:
             x = mx(time)
             grid_color = QColor(grid)
             grid_color.setAlpha(100)
@@ -406,20 +405,21 @@ class SegmentedChartWidget(QWidget):
             level = self._initial_delay
             ordered_anchors = sorted(self._anchors, key=lambda a: a["time"])
             for item in ordered_anchors:
-                if item["time"] <= self._view_start:
+                if item["time"] <= visible_start:
                     level = item["after"]
-            path = QPainterPath(QPointF(plot.left(), my(level)))
+            left_edge, right_edge = mx(visible_start), mx(visible_end)
+            path = QPainterPath(QPointF(left_edge, my(level)))
             for item in ordered_anchors:
-                if not self._view_start < item["time"] <= view_end:
+                if not visible_start < item["time"] <= visible_end:
                     continue
                 x = mx(item["time"])
                 path.lineTo(x, my(level))
                 level = item["after"]
                 path.lineTo(x, my(level))
-            path.lineTo(plot.right(), my(level))
+            path.lineTo(right_edge, my(level))
             area = QPainterPath(path)
-            area.lineTo(plot.right(), plot.bottom())
-            area.lineTo(plot.left(), plot.bottom())
+            area.lineTo(right_edge, plot.bottom())
+            area.lineTo(left_edge, plot.bottom())
             area.closeSubpath()
             gradient = QLinearGradient(plot.topLeft(), plot.bottomLeft())
             top_color, bottom_color = QColor(line), QColor(line)
@@ -436,7 +436,7 @@ class SegmentedChartWidget(QWidget):
             painter.setPen(QPen(QColor(line), 2.2))
             painter.drawPath(path)
         for index, (time, delay) in enumerate(self._points):
-            if not self._view_start <= time <= view_end:
+            if not visible_start <= time <= visible_end:
                 continue
             x, y = mx(time), my(delay)
             self._hit_points.append((x, y, "measurement", index))
@@ -445,7 +445,7 @@ class SegmentedChartWidget(QWidget):
             self._draw_measurement(painter, QPointF(x, y), color,
                                    self._selected == ("measurement", index))
         for index, item in enumerate(self._anchors):
-            if not self._view_start <= item["time"] <= view_end:
+            if not visible_start <= item["time"] <= visible_end:
                 continue
             x, y = mx(item["time"]), my(item["after"])
             self._hit_points.append((x, y, "checkpoint", index))

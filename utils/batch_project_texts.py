@@ -5,6 +5,7 @@ from utils.translations import get_idioma
 
 _TEXTS = {
     "pt": {
+        "too_large": "O projeto excede o limite de 64 MiB.",
         "open": "Abrir", "save": "Salvar", "report": "Relatório",
         "open_title": "Abrir projeto do lote", "save_title": "Salvar projeto do lote",
         "report_title": "Exportar relatório da análise", "project_filter": "Projeto DublaSync (*.json)",
@@ -28,6 +29,7 @@ _TEXTS = {
         "source_destination": "Escolha um destino diferente dos arquivos de origem do lote.",
     },
     "en": {
+        "too_large": "The project exceeds the 64 MiB limit.",
         "open": "Open", "save": "Save", "report": "Report",
         "open_title": "Open batch project", "save_title": "Save batch project",
         "report_title": "Export analysis report", "project_filter": "DublaSync project (*.json)",
@@ -51,6 +53,7 @@ _TEXTS = {
         "source_destination": "Choose a destination different from the batch source files.",
     },
     "es": {
+        "too_large": "El proyecto supera el límite de 64 MiB.",
         "open": "Abrir", "save": "Guardar", "report": "Informe",
         "open_title": "Abrir proyecto del lote", "save_title": "Guardar proyecto del lote",
         "report_title": "Exportar informe del análisis", "project_filter": "Proyecto DublaSync (*.json)",

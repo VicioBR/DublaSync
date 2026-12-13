@@ -1,11 +1,31 @@
 """Dicas nativas do Qt e dicas embutidas na tela cheia do MPV."""
 
 import re
+from time import monotonic
+from weakref import WeakKeyDictionary
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Slot
-from PySide6.QtGui import QPalette, QTextLayout, QTextOption, Qt as GuiQt
-from PySide6.QtWidgets import QApplication, QLabel, QToolTip, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt, QTimer, Slot
+from PySide6.QtGui import QHelpEvent, QPalette, QTextLayout, QTextOption, QWindow, Qt as GuiQt
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QLabel, QToolTip, QWidget
 from shiboken6 import isValid
+
+
+TOOLTIPS_ENABLED_KEY = "show_tooltips"
+
+
+def tooltips_enabled():
+    return QSettings("Vicio", "DublaSync").value(TOOLTIPS_ENABLED_KEY, True, type=bool)
+
+
+def set_tooltips_enabled(enabled):
+    QSettings("Vicio", "DublaSync").setValue(TOOLTIPS_ENABLED_KEY, enabled)
+    refresh_tooltip_preference()
+
+
+def refresh_tooltip_preference():
+    app = QApplication.instance()
+    install_global_tooltip_wrapping(app)
+    app._tooltip_wrap_filter.set_enabled(tooltips_enabled())
 
 
 def is_mpv_fullscreen_widget(widget):
@@ -26,13 +46,29 @@ def set_mpv_tooltip_window(window, enabled):
         tooltip_filter._hide_preview_tooltip(window)
 
 
+def _with_contextual_help(text, widget, pos):
+    if not text:
+        return text
+    from ui.dialogs.analysis_help import contextual_help_hint
+
+    hint = contextual_help_hint(widget, pos)
+    if not hint or hint in text:
+        return text
+    return text + ("<br>" if GuiQt.mightBeRichText(text) else "\n") + hint
+
+
 def show_preview_tooltip(pos, text, widget, rect=QRect(), msec_display_time=-1):
     """Preserva a dica nativa fora da tela cheia com MPV."""
+    app = QApplication.instance()
+    install_global_tooltip_wrapping(app)
+    tooltip_filter = app._tooltip_wrap_filter
+    if not tooltip_filter.enabled:
+        return
+    text = _with_contextual_help(text, widget, pos)
+    if widget is tooltip_filter._dispatching and not rect.isEmpty():
+        tooltip_filter._source_rect = QRect(rect)
     if is_mpv_fullscreen_widget(widget):
-        app = QApplication.instance()
-        install_global_tooltip_wrapping(app)
-        app._tooltip_wrap_filter._show_preview_tooltip(
-            pos, text, widget, rect, msec_display_time)
+        tooltip_filter._show_preview_tooltip(pos, text, widget, msec_display_time)
     else:
         QToolTip.showText(pos, text, widget, rect, msec_display_time)
 
@@ -87,7 +123,6 @@ class _FullscreenTooltip(QLabel):
         self.setWordWrap(True)
         self.setMargin(2)
         self._source = None
-        self._source_rect = QRect()
         self._anchor = QPoint()
         self._raw_text = ""
         self._timer = QTimer(self)
@@ -95,13 +130,12 @@ class _FullscreenTooltip(QLabel):
         self._timer.timeout.connect(self.hide)
         self.hide()
 
-    def set_source(self, widget, rect):
+    def set_source(self, widget):
         if widget is not self._source:
             if self._source is not None and isValid(self._source):
                 self._source.destroyed.disconnect(self._source_destroyed)
             self._source = widget
             widget.destroyed.connect(self._source_destroyed)
-        self._source_rect = QRect(rect) if not rect.isNull() else widget.rect()
 
     @Slot()
     def _source_destroyed(self):
@@ -142,39 +176,154 @@ class _FullscreenTooltip(QLabel):
 
 class TooltipWrapFilter(QObject):
     MAX_WIDTH = 360
+    REENTRY_DELAY_MS = 2000
 
     def __init__(self, parent):
         super().__init__(parent)
         self._updating = False
         self._theme_style = None
         self._preview_tooltip = None
+        self._native_tooltip = None
+        self._dispatching = None
+        self._source_rect = QRect()
+        self._active_target = None
+        self._blocked_target = None
+        self._dismissed = WeakKeyDictionary()
+        self._last_move = monotonic()
+        self._pending = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._show_pending)
+        self.enabled = tooltips_enabled()
+
+    def set_enabled(self, enabled):
+        self.enabled = enabled
+        if not enabled:
+            self._cancel_pending()
+            self._active_target = self._blocked_target = None
+            self._dismissed.clear()
+            self._hide_preview_tooltip()
+            self._hide_native_tooltip()
+
+    def _cancel_pending(self):
+        self._timer.stop()
+        self._pending = None
+
+    def _show_pending(self):
+        widget, pos, global_pos = self._pending
+        self._pending = None
+        if isValid(widget) and widget.isVisible():
+            self._dispatch_tooltip(widget, QHelpEvent(QEvent.Type.ToolTip, pos, global_pos))
+
+    def _target_rect(self, widget, pos):
+        view = widget.parentWidget()
+        if isinstance(view, QAbstractItemView) and view.viewport() is widget:
+            index = view.indexAt(pos)
+            if index.isValid():
+                return view.visualRect(index)
+        return widget.rect()
+
+    def _dispatch_tooltip(self, widget, event):
+        self._dispatching = widget
+        self._source_rect = self._target_rect(widget, event.pos())
+        try:
+            custom = widget.property("customPreviewTooltip")
+            original = widget.toolTip()
+            text = _with_contextual_help(original, widget, event.globalPos()) if original and not custom else original
+            if text and not custom and (text != original or is_mpv_fullscreen_widget(widget)):
+                if is_mpv_fullscreen_widget(widget):
+                    self._show_preview_tooltip(event.globalPos(), text, widget, widget.toolTipDuration())
+                else:
+                    QToolTip.showText(event.globalPos(), text, widget, self._source_rect, widget.toolTipDuration())
+                event.accept()
+            else:
+                QApplication.sendEvent(widget, event)
+            if QToolTip.isVisible() or (
+                    self._preview_tooltip is not None and isValid(self._preview_tooltip)
+                    and self._preview_tooltip.isVisible()):
+                self._active_target = widget, self._source_rect
+        finally:
+            self._dispatching = None
+
+    def _pointer_moved(self, global_pos):
+        self._last_move = monotonic()
+        self._cancel_pending()
+        if self._active_target is not None:
+            widget, rect = self._active_target
+            overlay = self._preview_tooltip
+            if isValid(widget) and (QToolTip.isVisible() or (
+                    overlay is not None and isValid(overlay) and overlay.isVisible())):
+                areas = self._dismissed.setdefault(widget, [])
+                if rect not in areas:
+                    areas.append(rect)
+                self._blocked_target = self._active_target
+            self._active_target = None
+        if self._blocked_target is not None:
+            widget, rect = self._blocked_target
+            if not isValid(widget) or not rect.contains(widget.mapFromGlobal(global_pos)):
+                self._blocked_target = None
+        self._hide_native_tooltip()
+        self._hide_preview_tooltip()
+
+    def _hide_native_tooltip(self):
+        tooltip = self._native_tooltip
+        if tooltip is not None and isValid(tooltip) and tooltip.isVisible():
+            # O hideText do Qt programa o fechamento com atraso.
+            tooltip.close()
 
     def eventFilter(self, watched, event):
-        self._filter_preview_lifecycle(watched, event)
-        if (event.type() == QEvent.Type.ToolTip
-                and is_mpv_fullscreen_widget(watched)
-                and not watched.property("customPreviewTooltip")
-                and watched.toolTip()):
-            self._show_preview_tooltip(event.globalPos(), watched.toolTip(), watched,
-                                       QRect(), watched.toolTipDuration())
-            event.accept()
+        if not isinstance(watched, QObject) or not isValid(watched):
+            return False
+        event_type = event.type()
+        if (event_type in (QEvent.Type.MouseMove, QEvent.Type.HoverMove)
+                and isinstance(watched, (QWidget, QWindow))):
+            self._pointer_moved(event.globalPosition().toPoint())
+        else:
+            if event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress,
+                              QEvent.Type.Wheel, QEvent.Type.WindowDeactivate):
+                self._cancel_pending()
+            if event_type in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.Close):
+                if self._blocked_target is not None and watched is self._blocked_target[0]:
+                    self._blocked_target = None
+                if self._pending is not None and watched is self._pending[0]:
+                    self._cancel_pending()
+            self._filter_preview_lifecycle(watched, event)
+        if event_type == QEvent.Type.ToolTip and isinstance(watched, QWidget):
+            if not self.enabled:
+                event.ignore()
+                return True
+            if self._dispatching is not None:
+                return False
+            if self._blocked_target is not None:
+                widget, rect = self._blocked_target
+                if isValid(widget) and rect.contains(widget.mapFromGlobal(event.globalPos())):
+                    return True
+            if any(rect.contains(event.pos()) for rect in self._dismissed.get(watched, ())):
+                remaining = self.REENTRY_DELAY_MS - int((monotonic() - self._last_move) * 1000)
+                if remaining > 0:
+                    self._pending = watched, event.pos(), event.globalPos()
+                    self._timer.start(remaining)
+                    return True
+            self._dispatch_tooltip(watched, event)
             return True
         if (not self._updating
-                and event.type() in (QEvent.Type.Polish, QEvent.Type.Show, QEvent.Type.Resize,
+                and event_type in (QEvent.Type.Polish, QEvent.Type.Show, QEvent.Type.Resize,
                                      QEvent.Type.Paint, QEvent.Type.FontChange,
                                      QEvent.Type.StyleChange)
                 and isinstance(watched, QLabel)
                 and watched.windowType() == Qt.WindowType.ToolTip
                 and watched.text()):
+            self._native_tooltip = watched
             self._updating = True
             try:
                 self._apply_theme(watched)
                 self._wrap_tooltip(watched)
             finally:
                 self._updating = False
-        return super().eventFilter(watched, event)
+        return False
 
-    def _show_preview_tooltip(self, pos, text, widget, rect, msec_display_time):
+    def _show_preview_tooltip(self, pos, text, widget, msec_display_time):
         window = widget.window()
         if not text:
             self._hide_preview_tooltip(window)
@@ -185,13 +334,12 @@ class TooltipWrapFilter(QObject):
                 tooltip.hide()
                 tooltip.deleteLater()
             tooltip = self._preview_tooltip = _FullscreenTooltip(window)
-        tooltip.set_source(widget, rect)
+        tooltip.set_source(widget)
         tooltip._anchor = QPoint(pos)
         tooltip._raw_text = text
         self._apply_preview_theme(tooltip)
         tooltip.reflow(self.MAX_WIDTH)
-        if QToolTip.isVisible():
-            QToolTip.hideText()
+        self._hide_native_tooltip()
         tooltip.show()
         tooltip.raise_()
         if msec_display_time < 0:
@@ -236,10 +384,6 @@ class TooltipWrapFilter(QObject):
                 QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.Close,
                 QEvent.Type.Resize, QEvent.Type.Move):
             tooltip.hide()
-        elif event_type == QEvent.Type.MouseMove:
-            position = source.mapFromGlobal(event.globalPosition().toPoint())
-            if not tooltip._source_rect.contains(position):
-                tooltip.hide()
 
     def _apply_theme(self, tooltip):
         # O estilo local da origem pode alcançar a dica, inclusive quando a
@@ -274,11 +418,10 @@ class TooltipWrapFilter(QObject):
 
 def install_global_tooltip_wrapping(app):
     """Um único filtro cobre widgets, ações, células e showText explícito."""
-    # A animação fotografa a dica antes de aplicar o tema e a largura final.
-    # Exiba somente a dica pronta, sem a janela intermediária de fade/rolagem.
-    app.setEffectEnabled(Qt.UIEffect.UI_FadeTooltip, False)
-    app.setEffectEnabled(Qt.UIEffect.UI_AnimateTooltip, False)
     if not hasattr(app, "_tooltip_wrap_filter"):
+        # A animação fotografa a dica antes de aplicar o tema e a largura final.
+        app.setEffectEnabled(Qt.UIEffect.UI_FadeTooltip, False)
+        app.setEffectEnabled(Qt.UIEffect.UI_AnimateTooltip, False)
         app._tooltip_wrap_filter = TooltipWrapFilter(app)
         app.installEventFilter(app._tooltip_wrap_filter)
 

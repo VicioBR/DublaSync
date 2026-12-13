@@ -1,0 +1,41 @@
+<h1>Sincronização em lote</h1>
+<p>Use <b>Em Lote</b> para analisar vários pares com o mesmo fluxo de trabalho. A aba organiza as fontes, mede a sincronia de cada par ativo e processa a fila em sequência.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <p><a href="#batch.pairing">Montar e revisar a fila</a></p>
+  <p><a href="#batch.analysis">Analisar e conferir os resultados</a></p>
+  <p><a href="#batch.output">Sincronizar os pares ativos</a></p>
+  <p><a href="#batch.projects">Projetos JSON e relatório CSV</a></p>
+</td></tr></table>
+
+<h2><a name="batch.pairing"></a>Montar e revisar a fila</h2>
+<p><img src="help-image:app-batch" width="1050" alt="Aba Em Lote com os cartões, a tabela, Abrir, Salvar, Relatório e Analisar Sincronia numerados"></p>
+<p class="figure-caption">O par de exemplo foi associado pelo nome e pela identificação de temporada e episódio.</p>
+<ol>
+  <li>Carregue os arquivos de guia em <b>Referências em lote</b>.</li>
+  <li>Carregue as mídias de dublagem e as legendas externas em <b>Dublagens em lote</b>. A caixa <b>Faixa auxiliar de áudio</b> permite usar essa evidência nos itens elegíveis.</li>
+  <li>Confira cada linha. A caixa da primeira coluna inclui ou exclui o par da fila. Na coluna <b>Dublagem</b>, selecione a mídia quando o vínculo estiver ausente ou errado. Uma legenda sem associação aparece em linha separada e também oferece um seletor para vinculá-la à dublagem.</li>
+</ol>
+<p>Por exemplo, <code>Exemplo S01E01.mkv</code> e <code>Exemplo S01E01.mka</code> formam um par quando são a única correspondência. Se existirem duas dublagens com a mesma chave de episódio, escolha a correta no seletor. O programa usa nomes normalizados e chaves de temporada e episódio para associar arquivos. A ordem de carregamento não define os pares.</p>
+<p><img src="help-image:app-batch-menu" width="250" alt="Menu da tabela com opções para ativar, desativar e remover arquivos"></p>
+<p class="figure-caption">Abra o menu da tabela com o botão direito para ativar ou desativar itens em conjunto e acessar a remoção de arquivos.</p>
+
+<h2><a name="batch.analysis"></a>Analisar e conferir os resultados</h2>
+<ol>
+  <li>Corrija os vínculos dos pares ativos e clique em <b>Analisar Sincronia</b> (7). Quando houver seleção de faixas, confira separadamente o idioma do guia e o da dublagem. O diálogo pode oferecer a opção de lembrar o idioma para outros itens do lote.</li>
+  <li>Se houver faixa auxiliar habilitada, confirme a escolha nos arquivos que exigirem seleção. A faixa auxiliar fornece evidência para aquele par e a dublagem principal continua sendo a faixa de saída.</li>
+  <li>Leia <b>Status</b>, <b>Delay</b> e <b>FPS</b> quando a coluna aparecer. O delay é a correção em milissegundos e a conversão de FPS indica diferença de velocidade quando identificada. Confira o <a href="help:diagnostics.log">Log de Eventos</a> ao investigar falhas. Mudar a mídia, o pareamento ou os metadados das fontes pode exigir nova análise.</li>
+</ol>
+<p>Para conferir uma edição que muda de sincronia entre cenas, leve o par ao <b>Sincronizador</b> e use a <a href="help:introduction.segmented">Análise Segmentada</a> ou a <a href="help:introduction.temporal">Análise Temporal</a>.</p>
+
+<h2><a name="batch.output"></a>Sincronizar os pares ativos</h2>
+<p>Quando os resultados estiverem prontos, escolha <b>Sincronizar Áudio</b> para gerar as faixas ou <b>Sincronizar Vídeo</b> para gerar os MKVs dos pares com referência em vídeo. Quando a fila exigir correção de velocidade, confira o filtro apresentado pelo programa. Acompanhe o andamento por item e use <b>Cancelar</b> para interromper a fila.</p>
+<p>Confira os estados de conclusão e a pasta de destino. Resultados já concluídos podem ser consultados mesmo se um item posterior falhar. Se houver arquivos de nome repetido, leia a confirmação antes de sobrescrever um resultado existente.</p>
+
+<h2><a name="batch.projects"></a>Projetos JSON e relatório CSV</h2>
+<ul>
+  <li><b>Abrir</b> (4) restaura um projeto JSON. Se arquivos tiverem sido movidos, indique a pasta onde estão. Confirme a substituição da fila atual quando solicitada.</li>
+  <li><b>Salvar</b> (5) grava caminhos, pareamentos e estado do lote. O projeto referencia as mídias. Mantenha os arquivos acessíveis e analise novamente itens pendentes ou com fontes alteradas.</li>
+  <li><b>Relatório</b> (6) exporta CSV para consulta, com dados como fontes, faixas, delay, FPS e status. Use esse arquivo para comparar resultados ou registrar a fila processada.</li>
+</ul>
+<p><a href="help:settings.preferences">Escolher a pasta de saída</a></p>

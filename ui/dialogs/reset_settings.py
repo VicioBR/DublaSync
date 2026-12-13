@@ -5,6 +5,8 @@ from PySide6.QtWidgets import (
     QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
 
+from ui.widgets.tooltips import TOOLTIPS_ENABLED_KEY
+from utils.mpv_settings import BACKEND_KEY, DECODING_KEY, FOLDER_KEY, FORCE_CPU_KEY
 from utils.translations import tr
 from utils.mpv_texts import mpv_text
 
@@ -15,12 +17,13 @@ RESET_SETTINGS_GROUPS = {
     "language": ("idioma",),
     "output_folder": ("pasta_saida",),
     "mkvtoolnix": ("mkvmerge_path", "usar_mkvtoolnix"),
-    "player": ("player/backend", "player/mpv_folder"),
+    "player": (BACKEND_KEY, FOLDER_KEY, DECODING_KEY, FORCE_CPU_KEY),
     "analysis": ("segmented_min_variation_seconds", "segmented_variation_unit",
                  "segmented_min_negative_variation_seconds", "segmented_negative_variation_unit"),
     "segmented_analysis": ("breaks_min_variation_seconds", "breaks_variation_unit",
                         "breaks_min_negative_variation_seconds", "breaks_negative_variation_unit"),
     "preferences": (
+        TOOLTIPS_ENABLED_KEY,
         "extract_preferred_language",
         "extract_aac_format_prompt_hidden", "extract_aac_format",
         "extract_mka_format_prompt_hidden", "extract_mka_format",

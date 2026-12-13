@@ -3,20 +3,22 @@
 import html
 import math
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt
+from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout,
-    QLabel, QPushButton, QTableWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ui.dialogs.temporal_analysis_dialogs import _parse_jump_text, _parse_time_text
-from ui.dialogs.temporal_analysis_window import UnifiedTemporalPointDialog
+from ui.dialogs.temporal_analysis_window import (FILL_BUTTON_LEFT_PADDING, FILL_BUTTON_RIGHT_PADDING,
+                                                 UnifiedTemporalPointDialog)
 from ui.dialogs.segmented_audio_preview import SegmentedVideoRefinementDialog
 from ui.styles import tema_cobalto_ativo
 from ui.widgets.segmented_chart import SegmentedChartWidget
 from ui.widgets.compact_preview import CollapsibleSection
-from ui.widgets.preview_controls import PREVIEW_BUTTON_HEIGHT, PreviewComboBox
+from ui.widgets.preview_controls import PREVIEW_BUTTON_HEIGHT
+from ui.widgets.theme_chevron_button import ThemeChevronMenuButton
 from utils.core_logic import format_time
 from utils.media_preview_texts import preview_text
 from utils.number_format import format_milliseconds
@@ -24,44 +26,108 @@ from utils import sincronia_trechos as st
 from utils.segmented_texts import tr
 from utils.segmented_verification import describe_localization
 
+_FILL_OPTIONS = {
+    "auto": "segmentada_checkpoints_preencher_auto",
+    "silencio": "trechos_preenchimento_silencio",
+    "loop": "trechos_preenchimento_loop",
+}
 
-class _FillComboBox(PreviewComboBox):
-    """Seletor de preenchimento com uma seta e sem alterações pela roda."""
 
-    def __init__(self, parent=None):
+_FILL_HEADER_INSET = 4
+
+
+class _FillMenuButton(ThemeChevronMenuButton):
+    mode_selected = Signal(str)
+    fit_requested = Signal()
+
+    def __init__(self, parent, *, single_click=False):
         super().__init__(parent)
-        self.view().installEventFilter(self)
-        self.view().viewport().installEventFilter(self)
+        self._single_click = single_click
+        self._fill_menu = QMenu(self)
+        self._fill_menu.setToolTipsVisible(True)
+        for mode, key in _FILL_OPTIONS.items():
+            action = self._fill_menu.addAction(tr(key))
+            action.setData(mode)
+            action.setToolTip(tr(f"segmentada_dica_{mode}"))
+        self._fill_menu.triggered.connect(lambda action: self.mode_selected.emit(action.data()))
+        self._header_click_timer = None
+        if single_click:
+            self.clicked.connect(self._open_fill_menu)
+        else:
+            # O cabeçalho espera o intervalo do sistema para distinguir os gestos.
+            self._header_click_timer = QTimer(self)
+            self._header_click_timer.setSingleShot(True)
+            self._header_click_timer.setTimerType(Qt.TimerType.PreciseTimer)
+            self._header_click_timer.timeout.connect(self._open_pending_header_menu)
+            self.clicked.connect(self._queue_header_menu)
 
-    def paintEvent(self, event):
-        # O desenho nativo já inclui a seta deste seletor.
-        QComboBox.paintEvent(self, event)
+    def full_text_width(self):
+        """Largura natural do botão, inclusive margens e espaço da seta desenhada."""
+        self.ensurePolished()
+        metrics = self.fontMetrics()
+        advance = metrics.horizontalAdvance(self.text())
+        # boundingRect pode devolver uma origem fora do texto ao usar glifos substitutos.
+        bounds = metrics.tightBoundingRect(self.text())
+        text_width = max(advance, bounds.right() + 1) - min(0, bounds.left())
+        return max(self.sizeHint().width(),
+                   text_width + FILL_BUTTON_LEFT_PADDING + FILL_BUTTON_RIGHT_PADDING + 1)
 
-    def wheelEvent(self, event):
-        event.accept()
+    def _queue_header_menu(self):
+        self._header_click_timer.start(QApplication.doubleClickInterval())
 
-    def eventFilter(self, watched, event):
-        if (event.type() == QEvent.Type.Wheel
-                and watched in (self.view(), self.view().viewport())):
+    def _open_pending_header_menu(self):
+        if self.isEnabled() and self.isVisible():
+            self._open_fill_menu()
+
+    def _open_fill_menu(self):
+        if self._header_click_timer is not None:
+            self._header_click_timer.stop()
+        self._fill_menu.popup(self.mapToGlobal(QPoint(0, self.height())))
+
+    def mouseDoubleClickEvent(self, event):
+        if not self._single_click and event.button() == Qt.MouseButton.LeftButton:
+            self._header_click_timer.stop()
+            # Não deixe a soltura do segundo clique emitir clicked novamente.
+            self.setDown(False)
             event.accept()
-            return True
-        return super().eventFilter(watched, event)
+            self.fit_requested.emit()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            self._open_fill_menu()
+        elif event.key() == Qt.Key.Key_Space:
+            # O gerenciador contextual trata o atalho antes deste botão.
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
 
 class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
     COLUMN_SETTINGS_KEY = "segmented_preview/table_columns/breaks"
+    HELP_ENGINE = "segmented"
+
+    def _analysis_title_label(self):
+        return tr("segmentada_checkpoints_titulo")
 
     def __init__(self, plan, parent=None, is_dark=True, *, video_path, video_idx,
                  video_dur, dub_path, dub_idx, dubbed_start=0.0, fill_modes=None,
-                 technical_log_cb=None, confirm_callback=None, embedded=False):
+                 technical_log_cb=None, confirm_callback=None, embedded=False, reference_fps=0.0,
+                 dubbed_stream=None, reference_has_video=True):
         self._confirm_callback = confirm_callback
         self._plan = plan
+        self._base_break_plan = plan
+        self._base_fill_modes = dict.fromkeys(range(len(plan.delays)), "silencio")
+        self._base_fill_modes.update(fill_modes or {})
         self._checkpoint_ready = False
         self._delay_values = dict(enumerate(plan.delays))
-        self._fill_modes = dict(fill_modes or {})
+        self._fill_modes = self._base_fill_modes.copy()
         self._dubbed_start = float(dubbed_start)
-        self._manual_audio_rows = {row for row in range(len(plan.delays))
-                                   if plan.current["trechos"][row + 1].get("manual_loop_right")}
+        stream = dubbed_stream or {}
+        self._dubbed_rate = int(stream.get("sample_rate") or 48000)
+        self._dubbed_channels = int(stream.get("channels") or 2)
         # Os ajustes guardam o atraso final, independente das emendas anteriores.
         self._correction_drafts = {}
         self._opening_corrections = {
@@ -77,17 +143,24 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             dubbed_path=dub_path, dubbed_audio_index=dub_idx,
             fixed_compact_mode=True,
             preview_class=SegmentedVideoRefinementDialog,
+            reference_has_video=reference_has_video,
             embedded=embedded,
             point_context=lambda dialog, row: self._context(row),
             to_audio_cut=lambda dialog, row, time: time - self._context(row)["base"],
             validate_cut=lambda dialog, row, cut: self._cut_error(row, cut),
         )
-        self.setWindowTitle(tr("segmentada_checkpoints_titulo"))
+        self.no_breaks_banner.setVisible(
+            not plan.detected["ops"] and not plan.detected.get("manual_review")
+            and not plan.detected.get("diagnostico", {}).get("requires_speed_correction")
+        )
+        if plan.detected.get("manual_review"):
+            self.set_manual_inconclusive_banner()
         self.preview._cut_error_handler = self._handle_preview_cut_error
         if self.preview.status.text() == tr("trechos_plano_invalido"):
             self.preview.status.clear()
         # A seleção continua funcional, sem encobrir as cores dos valores.
         self._table_highlight_delegate.suppress_selection_highlight = True
+        self._table_highlight_delegate.validate_reference_time = self._validate_reference_time
         self._original_video_times = list(plan.detected_times)
         self._video_refined_times = dict(enumerate(plan.times))
         self.explanation_label.setText(tr("segmentada_checkpoints_explicacao"))
@@ -97,15 +170,18 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         self.btn_restore_point.setText(tr("segmentada_checkpoints_restaurar"))
         self._restore_current_action.setText(tr("segmentada_checkpoints_restaurar"))
         self._restore_all_action.setText(tr("segmentada_checkpoints_restaurar_todos"))
-        self.initial_delay.setText(tr("trechos_ui_atraso_inicial").format(
-            v=format_milliseconds(plan.initial_delay * 1000, always_sign=True)))
-        self.initial_delay.show()
         self.lbl_operation_status = QLabel(self)
         self.lbl_operation_status.setWordWrap(True)
         self.lbl_operation_status.hide()
         self.layout().insertWidget(self.layout().count() - 1, self.lbl_operation_status)
         with QSignalBlocker(self.table):
+            self.table.setProperty("audioMoveColumn", None)
             self.table.setColumnCount(10)
+            # Os índices 6 e 7 eram Mover áudio e Excluir na tabela
+            # intermediária temporal. Ambos podem ter sido ocultados.
+            # Na tabela segmentada são Correção e Quebra detectada.
+            self._fitting_columns.set_column_visible(6, True)
+            self._fitting_columns.set_column_visible(7, True)
             self.table.setProperty("correctionColumn", 6)
             self.table.horizontalHeaderItem(3).setText(tr("segmentada_checkpoints_detectado"))
             self.table.horizontalHeaderItem(3).setToolTip(tr("segmentada_dica_defasagem"))
@@ -131,7 +207,8 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
                 self.table.setItem(row, 9, section_item)
                 detected_time = plan.break_times[row]
                 detected_item = QTableWidgetItem(
-                    f"~{format_time(detected_time)[:12]}" if detected_time is not None else "-")
+                    preview_text("insert_break_manual") if plan.current["trechos"][row + 1].get("manual_break")
+                    else f"~{format_time(detected_time)[:12]}" if detected_time is not None else "-")
                 detected_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 detected_item.setToolTip(describe_localization(plan.detected["trechos"][row + 1]))
                 self.table.setItem(row, 7, detected_item)
@@ -146,16 +223,26 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
                     Qt.CheckState.Checked if row in plan.selected else Qt.CheckState.Unchecked)
             header = self.table.horizontalHeader()
             header.moveSection(header.visualIndex(7), header.visualIndex(5) + 1)
-            header.moveSection(header.visualIndex(6), header.visualIndex(3) + 1)
             header.moveSection(header.visualIndex(8), header.visualIndex(4))
             header.moveSection(header.visualIndex(9), header.visualIndex(5) + 1)
+            correction = header.visualIndex(6)
+            delay = header.visualIndex(3)
+            header.moveSection(correction, delay + int(correction > delay))
         self._create_sync_controls()
-        self._create_segmented_chart()
+        self._create_segmented_chart(reference_fps)
         self._checkpoint_ready = True
-        self.preview.set_audio_preview_plan(self._audio_preview_plan, self, initial_offset=plan.initial_delay)
-        self.preview.audio_source.setCurrentIndex(0)
+        self._initial_move_ms = plan.current.get("initial_move_ms", 0)
+        self._audio_moves = tuple(plan.current.get("audio_moves", ()))
+        self.set_review_enabled(True)
+        initial = plan.detected["trechos"][0]
+        self.preview.set_audio_preview_plan(
+            self._audio_preview_plan, self, initial_offset=plan.initial_delay,
+            initial_offset_uncertain=initial.get("erro_ms") is None and "olho" not in initial)
         self._refresh_video_cuts()
-        self._fitting_columns.configure(fixed_columns=(0, 5), settings_key=self.COLUMN_SETTINGS_KEY)
+        self._configure_break_table_columns()
+        self._create_fill_header()
+        from ui.dialogs.analysis_shortcuts import install_segmented_shortcuts
+        install_segmented_shortcuts(self)
         for row in range(self.table.rowCount()):
             self._check_item_color(self.table.item(row, 2))
             self._check_item_color(self.table.item(row, 3))
@@ -165,7 +252,81 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         self._update_workspace_height()
         # Aplica a mesma regra da análise temporal após incluir os controles extras.
         self._apply_initial_window_size()
+        self._capture_break_rows()
         self._reset_review_history()
+        if (not plan.detected["ops"] and not plan.detected.get("manual_review")
+                and not plan.detected.get("diagnostico", {}).get("requires_speed_correction")):
+            self._register_automatic_initial_offset(plan.initial_delay)
+
+    def _restore_break_structure(self, entries, removed):
+        super()._restore_break_structure(entries, removed)
+        plan = self._base_break_plan
+        if removed:
+            plan = plan.without_breaks(removed)
+        self._plan = plan.with_manual_breaks(entries) if entries else plan
+        self._opening_corrections = {
+            row: self._plan.context(row, self._plan.delays, self._plan.times, self._plan.selected)["jump"]
+            for row in range(len(self._plan.delays))}
+        for row in self._manual_break_rows:
+            self._opening_corrections[row] = self._opening_jump(row)
+            self.table.item(row, 7).setText(preview_text("insert_break_manual"))
+
+    def _create_fill_header(self):
+        header = self.table.horizontalHeader()
+        button = _FillMenuButton(header.viewport())
+        self.fill_header_button = button
+        button.setObjectName("checkpointFillHeader")
+        button.setText(tr("segmentada_checkpoints_preencher"))
+        button.setToolTip(tr("segmentada_checkpoints_preencher_todos"))
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.mode_selected.connect(self._apply_fill_mode)
+        button.fit_requested.connect(lambda: header.sectionDoubleClicked.emit(4))
+        self._fitting_columns.columnsFitted.connect(self._position_fill_header)
+        header.sectionMoved.connect(self._position_fill_header)
+        header.geometriesChanged.connect(self._position_fill_header)
+        self.table.horizontalScrollBar().valueChanged.connect(self._position_fill_header)
+        self._position_fill_header()
+        button.show()
+        self._fitting_columns.set_extra_width_hint(4, self._fill_column_width)
+
+    def _fill_column_width(self):
+        """Mede o cabeçalho sobreposto e todos os botões de preenchimento atuais."""
+        width = self.fill_header_button.full_text_width() + 2 * _FILL_HEADER_INSET
+        for row in range(self.table.rowCount()):
+            container = self.table.cellWidget(row, 4)
+            if container is None:
+                continue
+            button = container.findChild(_FillMenuButton)
+            if button is not None:
+                margins = container.layout().contentsMargins()
+                width = max(width, button.full_text_width() + margins.left() + margins.right()
+                            + int(self.table.showGrid()))
+        return width
+
+    def _position_fill_header(self, *_):
+        header = self.table.horizontalHeader()
+        # Mantém livres as bordas usadas para redimensionar as seções.
+        self.fill_header_button.setGeometry(header.sectionViewportPosition(4) + _FILL_HEADER_INSET, 1,
+                                            max(0, header.sectionSize(4) - 2 * _FILL_HEADER_INSET),
+                                            max(0, header.viewport().height() - 2))
+
+    def _apply_fill_mode(self, mode, row=None):
+        if not self._checkpoint_ready or not self._review_enabled or self._review_running:
+            return
+        modes = (dict.fromkeys(range(self.table.rowCount()), mode) if row is None
+                 else {**self._fill_modes, row: mode})
+        if modes == self._fill_modes:
+            return
+        with self._review_edit():
+            self._fill_modes = modes
+            self._refresh_video_cuts()
+            self.preview.plan_changed()
+
+    def _break_levels(self, time, jump, previous, selected):
+        delays, _, _ = self._values()
+        levels = {row: delays[row] for row in selected}
+        levels[-1] = self._plan.moved_initial_delay(self._initial_move_ms, self._initial_sync_delta())
+        return time - levels.get(previous, levels[-1]), levels, "correction_drafts"
 
     def _handle_preview_cut_error(self, error, confirmed):
         if error != tr("trechos_plano_invalido"):
@@ -187,24 +348,23 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             "correction_drafts": dict(self._correction_drafts),
             "reviewed_rows": sorted(self._reviewed_rows),
             "fill_modes": dict(self._fill_modes),
-            "manual_audio_rows": sorted(self._manual_audio_rows),
             "loops": [row for row in sorted(self._selected_jump_rows())
                       if self._fill_modes.get(row) == "loop" and self._context(row)["jump"] >= 0.0005],
         }
 
     def _restore_review_extra_state(self, state):
+        super()._restore_review_extra_state(state)
         self._delay_values = dict(state["delay_values"])
         self._correction_drafts = dict(state["correction_drafts"])
         self._reviewed_rows = set(state["reviewed_rows"])
         self._fill_modes = dict(state["fill_modes"])
-        self._manual_audio_rows = set(state.get("manual_audio_rows", []))
 
     def _review_state_error(self):
         error = super()._review_state_error()
         if error or not self._checkpoint_ready:
             return error
         try:
-            self._plan.build(*self._values())
+            self._build_checkpoint_plan(*self._values())
         except (ValueError, TypeError, IndexError) as failure:
             return str(failure)
         return None
@@ -222,17 +382,10 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         self.btn_restore_correction.setToolTip(tr("segmentada_sync_restore_tip"))
         self.btn_restore_correction.setAutoDefault(False)
         self.btn_restore_correction.clicked.connect(self._restore_correction)
-        self.selection_buttons.removeWidget(self.btn_help)
-        self.selection_buttons.insertWidget(0, self.btn_help)
         self.selection_buttons.insertWidget(
             self.selection_buttons.indexOf(self.compact_restore) + 1, self.btn_restore_correction)
         self.btn_restore_correction.setFixedHeight(PREVIEW_BUTTON_HEIGHT)
         self.set_theme(self._is_dark)
-
-    def _preview_interval_center(self, row):
-        if not self._checkpoint_ready:
-            return super()._preview_interval_center(row)
-        return self._values()[1][row]
 
     def set_theme(self, is_dark):
         super().set_theme(is_dark)
@@ -245,20 +398,23 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             self._refresh_video_cuts()
             for row in range(self.table.rowCount()):
                 self._check_item_color(self.table.item(row, 3))
+            self._smart_refresh_display()
 
-    def _create_segmented_chart(self):
+    def _create_segmented_chart(self, reference_fps):
         self.segmented_analysis = CollapsibleSection(
             preview_text("analysis_title"), self.points_panel)
         self.segmented_analysis.setObjectName("previewCompactAnalysis")
         self.segmented_analysis.button.setToolTip(tr("segmentada_grafico_dica"))
+        self._place_chart_button(self.segmented_analysis.button)
         margin = self.preview.CONTENT_MARGIN
         self.segmented_analysis.layout().setContentsMargins(margin, 0, margin, 0)
         layout = QVBoxLayout(self.segmented_analysis.body)
         layout.setContentsMargins(0, 0, 0, 0)
         self.segmented_chart = SegmentedChartWidget(self.segmented_analysis.body, self._is_dark)
-        self.segmented_chart.set_data(self._plan.detected)
+        self.segmented_chart.set_data(self._plan.detected, reference_fps=reference_fps)
         layout.addWidget(self.segmented_chart)
-        self.points_panel.layout().addWidget(self.segmented_analysis)
+        points_layout = self.points_panel.layout()
+        points_layout.insertWidget(points_layout.count() - 1, self.segmented_analysis)
         self.segmented_analysis.layoutChanged.connect(self._update_workspace_height)
 
     def _sync_interval_values(self):
@@ -270,6 +426,9 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
     def _update_sync_controls(self):
         if not hasattr(self, "btn_restore_correction") or not self._checkpoint_ready:
             return
+        if self._next_removed_automatic_checkpoint() is not None:
+            self.btn_restore_correction.setEnabled(self._review_enabled and not self._review_running)
+            return
         row = self._active_row
         if not 0 <= row < self.table.rowCount():
             self.btn_restore_correction.setEnabled(False)
@@ -278,7 +437,7 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             enabled = self._review_enabled and row in self._values()[2]
         except (ValueError, TypeError, IndexError):
             enabled = False
-        changed = enabled and abs(self._context(row)["after"] - self._plan.delays[row]) > 1e-9
+        changed = enabled and abs(self._context(row)["after"] - self._opening_delay(row)) > 1e-9
         self.btn_restore_correction.setEnabled(changed)
 
     def _edit_correction(self, item):
@@ -295,26 +454,33 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             self._avisar(str(error))
             return
         if row != self._active_row:
-            self._activate_row(row)
+            self._activate_row(row, seek=False)
         if abs(value - current) < 1e-9:
             self._refresh_video_cuts()
             return
         self._prepare_correction(row, value)
 
-    def _prepare_correction(self, row, value):
+    def _candidate_corrections(self, row, value):
+        _, _, selected = self._values()
+        if row not in selected:
+            raise ValueError(tr("segmentada_sync_unselected"))
+        if not math.isfinite(value):
+            raise ValueError(tr("segmentada_sync_invalid"))
+        candidate = dict(self._correction_drafts)
+        candidate.pop(row, None)
+        context = self._checkpoint_context(row, *self._values(corrections=candidate))
+        if abs(value - context["jump"]) > 1e-9:
+            candidate[row] = context["base"] + float(value)
+        return candidate
+
+    def _correction_waveform_plan(self, row, value):
+        return self._audio_preview_plan(corrections=self._candidate_corrections(row, value))
+
+    def _prepare_correction(self, row, value, *, seek=False):
         """Valida a prévia com o mesmo plano usado na confirmação final."""
         try:
-            _, _, selected = self._values()
-            if row not in selected:
-                raise ValueError(tr("segmentada_sync_unselected"))
-            if not math.isfinite(value):
-                raise ValueError(tr("segmentada_sync_invalid"))
-            candidate = dict(self._correction_drafts)
-            candidate.pop(row, None)
-            context = self._plan.context(row, *self._values(corrections=candidate))
-            if abs(value - context["jump"]) > 1e-9:
-                candidate[row] = context["base"] + float(value)
-            self._plan.build(*self._values(corrections=candidate))
+            candidate = self._candidate_corrections(row, value)
+            self._build_checkpoint_plan(*self._values(corrections=candidate))
         except (ValueError, TypeError, IndexError) as error:
             self._avisar(str(error))
             self._refresh_video_cuts()
@@ -325,31 +491,89 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         self._reviewed_rows.add(row)
         self._refresh_video_cuts()
         self._refresh_mapping()
-        start, end = self._sync_interval_values()
-        position = (self.preview._pending_seek_time if self.preview._pending_seek_time is not None
-                    else self.preview._selected_time)
-        if not start <= position < end:
-            position = (start + end) / 2
-        self.preview.seek_to(position, mark_edited=False)
-        self.preview.plan_changed()
+        if seek:
+            start, end = self._sync_interval_values()
+            position = (self.preview._pending_seek_time if self.preview._pending_seek_time is not None
+                        else self.preview._selected_time)
+            if not start <= position < end:
+                position = (start + end) / 2
+            self.preview.seek_to(position, mark_edited=False)
+        self.preview.plan_changed(defer_listening=True)
         self._record_review_state()
         return True
 
     def _restore_correction(self, *args):
+        if not self._review_enabled or self._review_running or self.preview._closed:
+            return
+        source = self._next_removed_automatic_checkpoint()
+        if source is not None:
+            self._restore_removed_automatic_checkpoint(source)
+            return
         row = self._active_row
         if row not in self._opening_corrections:
             return
         with self._review_edit():
-            if self._prepare_correction(row, self._plan.delays[row] - self._context(row)["base"]):
+            if self._prepare_correction(row, self._opening_delay(row) - self._context(row)["base"], seek=True):
                 self._reviewed_rows.discard(row)
                 self._update_sync_controls()
+
+    def _next_removed_automatic_checkpoint(self):
+        sections = self._base_break_plan.current["trechos"]
+        return next((source for source in self._removed_detected_rows
+                     if not sections[source + 1].get("manual_break")), None)
+
+    def _restore_removed_automatic_checkpoint(self, source):
+        state = self.review_state()
+        removed = state["removed_detected_rows"]
+        plan = self._base_break_plan
+        time = plan.times[source]
+        row = sum(point is not None and point < source for point in self._break_source_rows)
+        # As posições das quebras manuais são gravadas na ordem de inserção.
+        # Recoloca a linha nativa na sequência e desloca as entradas seguintes.
+        for entry in state.get("manual_breaks", []):
+            if entry[0] < row or (entry[0] == row and entry[1] < time):
+                row += 1
+            else:
+                entry[0] += 1
+        removed.remove(source)
+        state["video_times"].insert(row, format_time(time)[:12])
+        for key in ("selected", "loops", "reviewed_rows"):
+            state[key] = [point + (point >= row) for point in state[key]]
+        for key in ("jump_drafts", "video_refined_times", "video_refined_cuts", "delay_values",
+                    "correction_drafts", "fill_modes", "splice_move_origins", "preview_intervals"):
+            if key in state:
+                state[key] = {point + (point >= row): value for point, value in state[key].items()}
+        state["video_refined_times"][row] = time
+        state["delay_values"][row] = plan.delays[source]
+        if source in plan.selected:
+            state["selected"].append(row)
+        if source in self._base_fill_modes:
+            state["fill_modes"][row] = self._base_fill_modes[source]
+        state.pop("audio_previews", None)
+        with self._review_edit():
+            try:
+                self.restore_review_state(state, preserve_audio_preview=True)
+            except (ValueError, TypeError, IndexError) as error:
+                self._avisar(str(error))
+
+    def _waveform_correction_values(self, row):
+        return self._context(row)["jump"], self._opening_corrections[row]
+
+    def _opening_delay(self, row):
+        return self._manual_openings[row][1] if row in self._manual_openings else self._plan.delays[row]
+
+    def _reset_manual_delay(self, row):
+        context = self._context(row)
+        if abs(context["after"] - self._opening_delay(row)) > 1e-9:
+            self._set_waveform_correction(row, self._opening_delay(row) - context["base"])
+
+    def _set_waveform_correction(self, row, value):
+        self._prepare_correction(row, value)
 
     def start_comparison(self, row):
         self._activate_row(row)
         self._next_comparison_moment()
-        position = self.preview._pending_seek_time if self.preview._pending_seek_time is not None else self.preview._selected_time
-        self._load_preview_interval(row, center=position)
-        self.preview.confirm_audio_preview(explicit=True)
+        self.preview.confirm_audio_preview()
 
     def _next_comparison_moment(self):
         row = self._active_row
@@ -372,6 +596,19 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         time = max(start, min(end, float(point["t"]) + self._plan.reference_start))
         self.preview.seek_to(time, mark_edited=False)
         self._update_sync_controls()
+
+    def _validate_reference_time(self, text):
+        # A célula aplica esta mesma formatação ao receber o texto do editor.
+        time = _parse_time_text(self._auto_format_time(text))
+        if _parse_time_text(text) is None or time is None:
+            warning = preview_text("invalid_time")
+        elif not 0.0 <= time <= self._guide_dur:
+            warning = tr("segmentada_checkpoints_tempo_invalido")
+        else:
+            return True
+        # O delegado precisa concluir o fechamento do editor antes do aviso modal.
+        QTimer.singleShot(0, self, lambda: self._avisar(warning))
+        return False
 
     def _values(self, *, corrections=None):
         if not self._checkpoint_ready:
@@ -398,15 +635,30 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         return delays, times, selected
 
     def _context(self, row):
-        return self._plan.context(row, *self._values())
+        return self._checkpoint_context(row, *self._values())
+
+    def _checkpoint_context(self, row, delays, times, selected):
+        return self._plan.context(row, delays, times, selected, initial_move_ms=self._initial_move_ms,
+                                  initial_sync_delta=self._initial_sync_delta())
+
+    def _build_checkpoint_plan(self, delays, times, selected):
+        return self._plan.build(delays, times, selected, initial_move_ms=self._initial_move_ms,
+                                initial_sync_delta=self._initial_sync_delta())
+
+    def _initial_smart_base(self):
+        return self._plan.initial_delay if self._automatic_initial_offset_applied else 0.
+
+    def _initial_sync_delta(self):
+        automatic_delta = self._initial_smart_base() - self._plan.initial_delay
+        return automatic_delta + (self._initial_sync[1] if self._initial_sync is not None else 0.)
 
     def _cut_error(self, row, cut):
         try:
             delays, times, selected = self._values()
             selected = set(selected) | {row}
             times = list(times)
-            times[row] = cut + self._plan.context(row, delays, times, selected)["base"]
-            self._plan.build(delays, times, selected)
+            times[row] = cut + self._checkpoint_context(row, delays, times, selected)["base"]
+            self._build_checkpoint_plan(delays, times, selected)
         except (ValueError, TypeError, IndexError) as error:
             return str(error)
         return None
@@ -428,7 +680,7 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
                         self.table.item(row, 9).setText("-")
                     return
                 for row in range(self.table.rowCount()):
-                    context = self._plan.context(row, delays, times, selected)
+                    context = self._checkpoint_context(row, delays, times, selected)
                     correction = self.table.item(row, 6)
                     flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                     if row in selected:
@@ -443,7 +695,12 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
                     self._check_item_color(self.table.item(row, 3))
                     self._video_refined_cuts[row] = context["cut"]
                     self.table.item(row, 1).setText(format_time(context["cut"])[:12])
-                    self._update_fill_control(row, context["jump"], selected)
+                    section = self._plan.current["trechos"][row + 1]
+                    if row in selected and st.quebra_no_silencio_inicial(context["cut"], context["jump"], section):
+                        self.table.removeCellWidget(row, 4)
+                        self.table.item(row, 4).setText(tr("trechos_preenchimento_silencio") if context["jump"] > 0 else "-")
+                    else:
+                        self._update_fill_control(row, context["jump"], selected)
                 self._refresh_sync_column(delays, times, selected)
         finally:
             self._formatting = False
@@ -451,7 +708,7 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
 
     def _refresh_sync_column(self, delays, times, selected):
         try:
-            revised, overrides = self._plan.build(delays, times, selected)
+            revised, overrides = self._build_checkpoint_plan(delays, times, selected)
             for row in self._reviewed_rows & selected:
                 revised["trechos"][row + 1].setdefault("olho", 0.0)
             _, _, data = st.resultado(
@@ -486,6 +743,7 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             item = QTableWidgetItem()
             self.table.setItem(row, 8, item)
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        item.setData(Qt.ItemDataRole.UserRole + 2, tooltip)
         item.setToolTip(tooltip)
         if isinstance(result, tuple):
             item.setText("")
@@ -528,41 +786,21 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         mode = self._fill_modes.get(row, "auto")
         if container is None:
             container = QWidget(self.table)
-            container.setStyleSheet("background:transparent;")
-            combo = _FillComboBox(container)
-            for value, key in (("auto", "segmentada_checkpoints_preencher_auto"),
-                               ("silencio", "trechos_preenchimento_silencio"),
-                               ("loop", "trechos_preenchimento_loop")):
-                combo.addItem(tr(key), value)
-                combo.setItemData(combo.count() - 1, tr(f"segmentada_dica_{value}"),
-                                  Qt.ItemDataRole.ToolTipRole)
-            combo.setToolTip("\n".join(
-                f"{combo.itemText(index)}: {combo.itemData(index, Qt.ItemDataRole.ToolTipRole)}"
-                for index in range(combo.count())))
-            container.setToolTip(combo.toolTip())
-            combo.setMaximumHeight(30)
+            button = _FillMenuButton(container, single_click=True)
+            button.setObjectName("checkpointFillMode")
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+            button.setToolTip(item.toolTip())
+            button.mode_selected.connect(lambda mode, point=row: self._apply_fill_mode(mode, point))
             layout = QHBoxLayout(container)
-            layout.setContentsMargins(2, 2, 2, 2)
-            layout.addWidget(combo)
-            combo.currentIndexChanged.connect(
-                lambda _index, point=row, widget=combo:
-                self._on_fill_changed(point, widget.currentData()))
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(button)
             self.table.setCellWidget(row, 4, container)
         else:
-            combo = container.findChild(_FillComboBox)
-        with QSignalBlocker(combo):
-            combo.setCurrentIndex(max(0, combo.findData(mode)))
-        combo.setEnabled(row in selected)
-        self.table.setRowHeight(row, max(34, self.table.rowHeight(row)))
-
-    def _on_fill_changed(self, row, mode):
-        if mode not in {"auto", "silencio", "loop"} or not self._checkpoint_ready:
-            return
-        with self._review_edit():
-            self._fill_modes[row] = mode
-            with QSignalBlocker(self.table):
-                self.table.item(row, 4).setData(Qt.ItemDataRole.CheckStateRole, None)
-            self.preview.plan_changed()
+            button = container.findChild(_FillMenuButton)
+        button.setText(tr(_FILL_OPTIONS.get(mode, _FILL_OPTIONS["auto"])))
+        if hasattr(self, "_review_shortcuts"):
+            self._review_shortcuts.tip(button, "fill")
 
     def _check_item_color(self, item):
         if not self._checkpoint_ready:
@@ -577,10 +815,10 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             return
         row = item.row()
         if item.column() == 3:
-            original = self._delay_text(self._plan.detected_delays[row])
-            text = item.text().strip()
+            opening = self._opening_delay(row) if row in self._manual_openings else self._plan.detected_delays[row]
+            original = self._delay_text(opening)
             value = self._values()[0][row]
-            changed = value is None or abs(value - self._plan.detected_delays[row]) >= 0.0005
+            changed = value is None or abs(value - opening) >= 0.0005
         else:
             original = format_time(self._plan.detected_times[row])[:12]
             value = self._video_refined_times.get(row, _parse_time_text(item.text()))
@@ -615,11 +853,11 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
     def _restore_point_values(self, row):
         super()._restore_point_values(row)
         if self._checkpoint_ready:
-            self._manual_audio_rows.discard(row)
             self._correction_drafts.pop(row, None)
             self._reviewed_rows.discard(row)
-            self._delay_values[row] = self._plan.detected_delays[row]
-            self.table.item(row, 3).setText(self._delay_text(self._plan.detected_delays[row]))
+            opening = self._opening_delay(row) if row in self._manual_openings else self._plan.detected_delays[row]
+            self._delay_values[row] = opening
+            self.table.item(row, 3).setText(self._delay_text(opening))
             self._video_refined_times[row] = self._plan.detected_times[row]
 
     def _restore_selected_point(self):
@@ -640,7 +878,7 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             self.preview.plan_changed()
 
     def _refresh_mapping(self):
-        if not self._checkpoint_ready:
+        if not self._checkpoint_ready or not self.table.rowCount():
             return super()._refresh_mapping()
         try:
             context = self._context(self._active_row)
@@ -663,6 +901,9 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
         row = self._active_row
         if not 0 <= row < len(self._plan.detected_times):
             return
+        if self._plan.current["trechos"][row + 1].get("manual_break"):
+            self.preview.waveform.set_reference_marker(None)
+            return
         automatic_time = self._plan.detected_times[row]
         detected_time = self._plan.break_times[row]
         displacement = "-"
@@ -679,32 +920,55 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
                 break_time=f"~{format_time(detected_time)[:12]}" if detected_time is not None else "-",
                 displacement=displacement))
 
-    def _activate_row(self, row):
+    def _checkpoint_zoom_time(self, row):
         if not self._checkpoint_ready:
-            return super()._activate_row(row)
+            return super()._checkpoint_zoom_time(row)
+        return self.preview.dual_waveform.checkpoint_start(row, self._values()[1][row])
+
+    def _on_checkpoint_double_clicked(self, row, column):
+        if column in (1, 3, 5, 7, 9):
+            self._cancel_table_seek()
+            self._activate_row(row, keep_waveform_zoom=True)
+        else:
+            super()._on_checkpoint_double_clicked(row, column)
+
+    def _activate_row(self, row, *, seek=True, follow_waveform=True, keep_waveform_zoom=False):
+        if not self._checkpoint_ready:
+            return super()._activate_row(
+                row, seek=seek, follow_waveform=follow_waveform, keep_waveform_zoom=keep_waveform_zoom)
         if not 0 <= row < self.table.rowCount():
             return
         self._comparison_index = 0
         changed_row = row != self._active_row
         self._active_row = row
-        self._point_request_row = None
-        self._load_preview_interval(row)
+        if changed_row:
+            self.preview.set_checkpoint_zoom_target(None)
+        if not seek or not follow_waveform:
+            self.preview._on_wave_navigation()
         if changed_row:
             self.preview.select_audio_preview_checkpoint(row)
         self._refresh_mapping()
+        if not seek:
+            self._select_table_row(row)
+            self._update_sync_controls()
+            return
         try:
             context = self._context(row)
             detected_time = self._plan.break_times[row]
-            video_time = (detected_time if detected_time is not None
-                          else self._values()[1][row])
+            if keep_waveform_zoom:
+                video_time = self._checkpoint_zoom_time(row)
+            else:
+                video_time = detected_time if detected_time is not None else self._values()[1][row]
         except (ValueError, TypeError, IndexError):
             return
         if 0 <= video_time <= self._guide_dur:
             self.preview.set_checkpoint(
                 video_time, self.preview._to_audio_cut, self.preview._validate_cut,
                 preview_audio_offset=context["base"] - self._dubbed_start,
-                show_seek_target=True)
-        self.preview.waveform.center_on(video_time, include=self._automatic_marker_time(row))
+                show_seek_target=True, follow_waveform=follow_waveform)
+        if follow_waveform:
+            self.preview.waveform.center_on(
+                video_time, include=self._automatic_marker_time(row), keep_span=keep_waveform_zoom)
         self._select_table_row(row)
         self._update_sync_controls()
 
@@ -741,53 +1005,92 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
 
     def set_video_cut(self, row, audio_cut, video_time):
         with self._review_edit():
-            self._manual_audio_rows.add(row)
             super().set_video_cut(row, audio_cut, video_time)
 
     def _set_waveform_splice_cut(self, row, cut, time):
-        # Mover a emenda preserva a fonte de preenchimento usada pelo checkpoint.
         self._invalidate_comparison_moments()
-        super().set_video_cut(row, cut, time, moved_splice=row)
+        super().set_video_cut(row, cut, time, defer_listening=True)
 
-    def _build_review_plan(self):
-        delays, times, selected = self._values()
-        revised, overrides = self._plan.build(delays, times, selected)
+    def _build_review_plan(self, *, corrections=None):
+        delays, times, selected = self._values(corrections=corrections)
+        revised, overrides = self._build_checkpoint_plan(delays, times, selected)
         for row in range(len(delays)):
             section = revised["trechos"][row + 1]
-            if row in self._manual_audio_rows:
-                section["manual_loop_right"] = True
-            else:
-                section.pop("manual_loop_right", None)
+            section.pop("manual_loop_right", None)
             if row in self._reviewed_rows & selected:
                 section.setdefault("olho", 0.0)
         return revised, overrides, selected
 
-    def _audio_preview_plan(self):
-        revised, overrides, selected = self._build_review_plan()
+    def _audio_preview_plan(self, *, corrections=None):
+        revised, overrides, selected = self._build_review_plan(corrections=corrections)
+        return self._plan_with_audio_moves(
+            self._audio_plan_from_review(revised, overrides, selected, self._fill_modes))
+
+    def _insert_break_waveform_plan(self, row, state):
+        plan = self._plan.with_manual_breaks([state["manual_breaks"][-1]])
+        selected = set(state["selected"])
+        delays = [state["correction_drafts"].get(point, delay) if point in selected else delay
+                  for point, delay in sorted(state["delay_values"].items())]
+        times = [state["video_refined_times"].get(point, _parse_time_text(text))
+                 for point, text in enumerate(state["video_times"])]
+        revised, overrides = plan.build(delays, times, selected, initial_move_ms=state["initial_move_ms"],
+                                        initial_sync_delta=self._initial_sync_delta())
+        return self._plan_with_audio_moves(
+            self._audio_plan_from_review(revised, overrides, selected, state["fill_modes"]),
+            times=(times[point] for point in selected))
+
+    def _audio_plan_from_review(self, revised, overrides, selected, fill_modes):
         sections, operations, _, jumps = st.plano_selecionado(
-            revised["trechos"], revised["ops"], selected, revised["dur_dub"], overrides)
+            revised["trechos"], revised["ops"], selected, revised["dur_dub"], overrides,
+            inicio_ref=self._plan.reference_start)
+        initial_count = st.separar_quebras_iniciais(sections, operations)
         transitions = [
             {"row": row, "cut": cut, "jump": jump,
              "time": cut + sections[i]["nivel"] + self._plan.reference_start,
-             "fill_mode": self._fill_modes.get(row, "auto"),
-             "manual_loop_right": row in self._manual_audio_rows,
-             "level_before": sections[i]["nivel"], "level_after": sections[i + 1]["nivel"]}
+             "fill_mode": fill_modes.get(row, "auto"),
+             "level_before": sections[i]["nivel"], "level_after": sections[i + 1]["nivel"],
+             "fill_section": sections[i + 1].get("emenda", {})}
             for i, (row, (cut, jump)) in enumerate(zip(jumps, operations))]
-        return {
+        plan = {
             "path": self.preview.dubbed_path, "audio_index": self.preview.dubbed_audio_index,
-            "duration": revised["dur_dub"], "first_offset": self._plan.initial_delay,
-            "sample_rate": 48000, "channels": 2,
+            "duration": revised["dur_dub"],
+            "first_offset": sections[initial_count]["nivel"] + self._plan.reference_start,
+            "sample_rate": self._dubbed_rate, "channels": self._dubbed_channels,
             "dubbed_start": self._dubbed_start, "reference_path": self.preview.file_path,
             "reference_index": self.preview.audio_index, "reference_start": self._plan.reference_start,
             "center": (self.preview._pending_seek_time if self.preview._pending_seek_time is not None
-                       else self.preview._selected_time), "transitions": transitions,
+                       else self.preview._selected_time), "transitions": transitions[initial_count:],
+            "initial_splices": transitions[:initial_count],
             "cache_context": (self._dubbed_start, self.preview.file_path, self.preview.audio_index,
                               self._plan.reference_start,
-                              tuple((t["manual_loop_right"], t["level_before"], t["level_after"]) for t in transitions)),
+                              tuple((t["level_before"], t["level_after"]) for t in transitions)),
         }
+        neutral = {}
+        for row in selected - jumps.keys():
+            if revised["trechos"][row + 1].get("manual_break"):
+                cut = revised["ops"][row][0]
+                time = cut + revised["trechos"][row]["nivel"] + self._plan.reference_start
+                neutral[row] = {"time": time, "cut": overrides.get(row, cut), "jump": 0.}
+        if neutral:
+            plan["neutral_checkpoints"] = neutral
+        visible = self.preview._waveform_preview_plan
+        if (visible is not None and visible["first_offset"] == plan["first_offset"]
+                and visible["transitions"] == plan["transitions"]):
+            lane = self.preview.dual_waveform.lanes[1]
+            durations = dict(visible.get("fill_durations", {}))
+            for index, point in enumerate(plan["transitions"]):
+                rendered = lane.splice_times.get(point["row"])
+                expected = round(point["jump"] * self._dubbed_rate) / self._dubbed_rate
+                if rendered is not None and expected > 0.:
+                    duration = rendered[1] - rendered[0]
+                    if abs(duration - expected) > .5 / self._dubbed_rate:
+                        durations[index] = duration
+            if durations:
+                plan["fill_durations"] = durations
+        return plan
 
     def accept(self):
-        if not self._review_enabled:
+        if not self._review_enabled or self._smart_worker is not None:
             return
         try:
             revised, overrides, selected = self._build_review_plan()
@@ -795,6 +1098,12 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             self._avisar(str(error))
             return
         modes = dict(self._fill_modes)
+        revised["initial_move_ms"] = self._initial_move_ms if not selected else 0
+        revised["audio_moves"] = self._active_audio_moves()
+        if self._initial_sync is not None:
+            revised["initial_sync_applied"] = True
+        if self.automatic_initial_offset:
+            revised["constant_offset_review"] = True
         self.revised_plan = revised, overrides, selected, modes
         if self._confirm_callback is not None:
             self._confirm_callback(self.revised_plan)

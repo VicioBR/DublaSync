@@ -1,0 +1,32 @@
+<h1>Extração de trilhas</h1>
+<p>Use <b>Extrair</b> para obter trilhas ou outros itens de um arquivo de mídia. Por exemplo, extraia somente o áudio dublado de um MKV para carregá-lo depois no Sincronizador.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+  <p><b>Nesta página</b></p>
+  <p><a href="#extraction.inventory">Carregar arquivos e escolher trilhas</a></p>
+  <p><a href="#extraction.filters">Selecionar por idioma e propriedades</a></p>
+  <p><a href="#extraction.formats">Formatos, motores e saídas</a></p>
+</td></tr></table>
+
+<h2><a name="extraction.inventory"></a>Carregar arquivos e escolher trilhas</h2>
+<p><img src="help-image:app-extraction" width="1050" alt="Aba Extrair com marcadores no botão de seleção geral, filtro de idioma, árvore e ação de extração"></p>
+<p class="figure-caption">A árvore mostra as mídias de exemplo e as trilhas detectadas durante a inspeção.</p>
+<ol>
+  <li>Carregue arquivos na área da lista. Você também pode arrastar arquivos ou uma pasta, ou usar <b>Adicionar arquivos</b> no menu de contexto. Após a inspeção, expanda o arquivo para conferir o conteúdo disponível.</li>
+  <li>Use <b>Marcar todos</b> (1) para uma seleção ampla, <b>Trilhas</b> com a tag de idioma (2) para selecionar pelo idioma preferido ou as caixas da árvore (3) para montar a seleção item por item.</li>
+  <li>Leia as colunas <b>Conteúdo</b>, <b>Progresso</b>, <b>Motor</b> e <b>Disponibilidade</b>. O tipo de mídia, idioma, codec e outros metadados ajudam a identificar a trilha. Itens indisponíveis ficam fora da seleção. Use os controles de expansão para ver ou recolher as trilhas de todos os arquivos.</li>
+  <li>Clique em <b>Extrair selecionados</b> (4). Confira eventuais opções de formato e acompanhe o progresso. Use <b>Abrir pasta de saída</b> para localizar os arquivos gerados.</li>
+</ol>
+
+<h2><a name="extraction.filters"></a>Selecionar por idioma e propriedades</h2>
+<p><img src="help-image:app-extraction-menu" width="315" alt="Menu de contexto de extração com comandos para arquivos e seleção de conteúdo"></p>
+<p class="figure-caption">Clique com o botão direito na árvore para selecionar grupos de trilhas ou gerenciar os arquivos carregados.</p>
+<p>No menu da árvore, use os grupos de marcação ou desmarcação por tipo e pelas propriedades oferecidas para os itens presentes. Dependendo das trilhas, você pode filtrar por idioma, codec, características de áudio ou legendas forçadas. No menu de um arquivo, você também pode abri-lo, abrir a pasta de origem ou remover entradas da lista. Remover da lista mantém o arquivo de mídia no disco.</p>
+<p>O botão de idioma usa a tag configurada em <a href="help:settings.preferences">Extração nas Configurações</a>. Uma opção regional considera a região dos metadados. Para português do Brasil, quando não há trilha brasileira disponível no arquivo, o programa pode selecionar outras trilhas em português. Confira a marcação antes de extrair.</p>
+
+<h2><a name="extraction.formats"></a>Formatos, motores e arquivos de saída</h2>
+<ul>
+  <li>O inventário pode incluir áudio, vídeo, legendas, capítulos, anexos e tags quando o contêiner e as ferramentas oferecem o item. A coluna <b>Motor</b> identifica FFmpeg ou MKVToolNix conforme a tarefa. O formato de saída acompanha a mídia e as opções disponíveis.</li>
+  <li>Para AAC, escolha <b>M4A</b> para manter a faixa em um contêiner ou <b>AAC</b> para extrair o fluxo bruto, quando a pergunta aparecer. Para grupos elegíveis de áudio e legendas, o programa pode oferecer arquivos individuais ou um contêiner MKA por origem. A opção de lembrar o formato guarda a escolha para extrações futuras. Confira as opções da trilha completa ou do núcleo quando forem exibidas.</li>
+  <li>Legendas de texto como <code>mov_text</code> podem ser convertidas para SRT. Legendas gráficas, como SUP ou o par IDX e SUB, devem continuar no formato gráfico correspondente.</li>
+</ul>
+<p>Se alguma trilha falhar, confira o status, as mensagens da operação e a <a href="help:settings.tools">configuração das ferramentas</a>. A extração pode concluir parte da seleção. Verifique quais arquivos foram gerados antes de repetir a operação.</p>

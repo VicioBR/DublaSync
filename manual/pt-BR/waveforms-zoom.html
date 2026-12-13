@@ -1,0 +1,24 @@
+<h1>Zoom e navegação</h1>
+<p>Aproxime a régua para conferir uma emenda ou afaste para reencontrar a região no contexto do vídeo. As duas faixas mudam de escala juntas e preservam a posição selecionada.</p>
+<ul>
+  <li><b>Zoom + e Zoom -.</b> Os botões do player aproximam ou afastam a visualização usando o tempo selecionado como referência. Os atalhos padrão são <kbd>Ctrl+1</kbd> para aproximar e <kbd>Ctrl+3</kbd> para afastar.</li>
+  <li><b>Roda do mouse.</b> Clique primeiro em uma das waveforms para ativar a roda nas duas faixas. Gire para cima para aproximar e para baixo para afastar. A referência do zoom é o tempo sob o ponteiro. Um clique fora das waveforms devolve à roda a função de rolar a janela.</li>
+  <li><b>Restaurar o zoom.</b> Clique com o botão do meio sem arrastar ou use <kbd>Ctrl+2</kbd>. A visualização volta ao maior intervalo disponível ao redor da agulha, respeitando os limites da mídia.</li>
+</ul>
+<p>A régua pode exibir até cinco minutos de uma vez. Para mídia mais curta, usa a duração da referência como limite. Na ampliação máxima, o intervalo pode chegar a 50 ms quando a duração da mídia comporta esse intervalo.</p>
+
+<h2><a name="waveforms.zoom-indicator"></a>Ler o indicador de zoom</h2>
+<p><img src="help-image:zoom-indicator" width="315" alt="Indicador de zoom com porcentagem e duração"></p>
+<p class="figure-caption">O aviso temporário mostra a ampliação e a duração que cabe na régua.</p>
+
+<p>Durante o zoom, um aviso temporário aparece entre as faixas. A primeira linha mostra <b>Zoom</b> em porcentagem, que indica a ampliação em relação aos limites da visualização. A segunda mostra a duração que cabe na régua, em segundos ou em milissegundos quando o trecho é menor que um segundo.</p>
+<p>Use a duração exibida para avaliar quanto da emenda você consegue ver. <b>100%</b> corresponde à maior ampliação. O aviso some após um breve intervalo e desaparece quando a visualização volta ao maior trecho permitido.</p>
+
+<h2><a name="waveforms.pan"></a>Percorrer a régua preservando o zoom</h2>
+<ul>
+  <li><b>Shift + arraste esquerdo.</b> Mantenha <kbd>Shift</kbd> pressionado e arraste em qualquer uma das faixas. O gesto desloca a visualização das duas faixas e conserva o tempo selecionado.</li>
+  <li><b>Arraste com o botão do meio.</b> Segure o botão do meio e arraste horizontalmente. Um clique do meio sem arrastar restaura o zoom.</li>
+  <li><b>Ctrl + roda.</b> Com a roda ativada nas waveforms, pressione <kbd>Ctrl</kbd> e gire a roda para percorrer a régua. Rolar para cima avança no tempo, e rolar para baixo volta.</li>
+  <li><b>Arrastar o fundo ou a régua.</b> Na faixa superior, com Loop desligado, arraste um ponto livre para deslocar a visualização. Um clique simples no mesmo lugar seleciona o tempo. Na faixa inferior, as áreas de edição podem assumir o arraste esquerdo. Para somente navegar, use Shift ou o botão do meio.</li>
+</ul>
+<p>Selecione um novo tempo pela <a href="help:waveforms.needle">agulha</a> ou pela <a href="help:player.timeline">barra de progresso do player</a> para ouvir outra região.</p>

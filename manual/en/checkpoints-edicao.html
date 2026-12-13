@@ -1,0 +1,83 @@
+<h1>Edit values and check results</h1>
+<p>Choose a row. Use the reference time to locate the splice, the correction to adjust the dub, and sync to check the result.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+<ul>
+  <li><a href="#checkpoints.reference-time">Reference video</a></li>
+  <li><a href="#checkpoints.correction">Correction in milliseconds</a></li>
+  <li><a href="#checkpoints.numeric">Edit times and values</a></li>
+  <li><a href="#checkpoints.sync">Sync</a></li>
+  <li><a href="#checkpoints.compare">Compare in Segmented Analysis</a></li>
+  <li><a href="#checkpoints.smart-sync">SmartSync</a></li>
+  <li><a href="#checkpoints.move">Move audio</a></li>
+</ul>
+<p><a href="help:checkpoints">Back to the checkpoint table</a></p>
+</td></tr></table>
+<h2><a name="checkpoints.reference-time"></a>Reference video</h2>
+<p>This is the selected splice time on the reference timeline, including for an audio-only reference. Hover for available information on the starting time. <b>~</b> marks an estimate. An edited value may change color.</p>
+<ol>
+  <li>Find the scene or pause using the <a href="help:player.time">player time field</a> or the <a href="help:waveforms.needle">waveform playhead</a>.</li>
+  <li>Double-click <b>Reference video</b>, enter the wanted time and press <kbd>Enter</kbd>.</li>
+  <li>Check the new <b>Dubbing cut</b> and play from before to after the splice.</li>
+</ol>
+<h2><a name="checkpoints.correction"></a>Correction in milliseconds</h2>
+<p><img src="help-image:checkpoint-editor" width="400" alt="Correction editor open in the checkpoint table"></p>
+<p class="figure-caption">The editor selects the value in milliseconds and shows the step arrows.</p>
+
+<p>The column shows the time added or removed at a break. Double-click the value in a checked row. The sign determines the effect.</p>
+<ul>
+  <li><b>+120 ms</b> adds 120 ms and delays the dub in that section.</li>
+  <li><b>-120 ms</b> cuts 120 ms and brings the dub forward.</li>
+  <li><b>0 ms</b> leaves the duration as it is.</li>
+</ul>
+<p>The change extends to the next checked checkpoint or the end. Later correction values can change to compensate and preserve their previous sync. A highlighted cell differs from its opening value. Hover to see that value and whether the difference was entered manually or recalculated.</p>
+<p>While the editor is open, the <b>Adjusted dub</b> waveform can preview the typed value. Confirm, select <b>Adjusted dub</b> in the player and press <b>Play</b> to listen.</p>
+<h2><a name="checkpoints.numeric"></a>Edit times and values</h2>
+<ul>
+  <li>Enter a time as <code>HH:MM:SS.mmm</code>, such as <code>00:01:12.350</code>. The arrows adjust the selected group. Hours, minutes and seconds move by one unit. Milliseconds change in steps of 10 ms.</li>
+  <li>For <b>Correction</b> and <b>Move audio</b>, enter signed milliseconds such as <code>-120</code>. The arrows step by 1 ms between -10 and 10 ms and by 10 ms outside that range. Outside that range, the first arrow click rounds a value that is not already a multiple of 10 to the nearest multiple. The arrow direction breaks ties.</li>
+  <li>Press <kbd>Enter</kbd> or click outside the editor to confirm. Press <kbd>Esc</kbd> while it is open to cancel.</li>
+</ul>
+<p>If a warning appears, check that the time fits within the reference and the cut fits the section. In Segmented, an invalid time keeps the last valid value. For a blocked correction cell, check the row selection and wait for processing to finish.</p>
+<h2><a name="checkpoints.sync"></a>Sync</h2>
+<p><b>Sync</b> evaluates the <b>Adjusted dub</b> in the section in both Temporal and Segmented Analysis. <b>Correction</b> gives the time added or removed at the checkpoint.</p>
+<p>Both analyses use the same scale to classify a measured sync error. <b>Perfect</b> means up to 20 ms, <b>Excellent</b> up to 40 ms, <b>Good</b> up to 60 ms, and <b>Noticeable</b> up to 100 ms. <b>Needs fixing</b> appears in red above 100 ms.</p>
+<ul>
+  <li><b>Uncertain.</b> A reliable measurement of how early or late the dub is in the section is still unavailable.</li>
+  <li><b>Review break.</b> Check the splice in the preview.</li>
+  <li><b>Review break/delay.</b> Check both the splice and the sync of the section. The notice is a link that prepares the <b>Adjusted dub</b> preview.</li>
+</ul>
+<p>Read the label next to the icon. <b>Good</b>, <b>Uncertain</b> and review notices can use yellow.</p>
+
+<h3>In Temporal Analysis</h3>
+<p>DublaSync automatically measures the sync error against the <b>Original audio</b>, from the active checkpoint to the next active checkpoint or the end of the reference. When an edit affects the section, DublaSync measures it again in the background.</p>
+<ul>
+  <li><b>Analyzing…</b> The sync measurement for the section is in progress.</li>
+  <li><b>Uncertain</b> may appear while the section waits for analysis or when there is too little acoustic evidence.</li>
+  <li><b>Not applied.</b> The checkpoint is inactive and its correction is left out of the plan.</li>
+</ul>
+<p>When <b>Review break</b> appears, hover over the cell to see the measurement when available. <b>Review break/delay</b> appears when the splice needs review and the sync error either lacks a reliable measurement or exceeds 100 ms. Click the notice to jump to the checkpoint.</p>
+
+<h3>In Segmented Analysis</h3>
+<p>The evaluation follows the measurement of the sync error remaining after the planned corrections and takes the current checkpoint selection into account.</p>
+<ul>
+  <li><b>~120 ms after selection</b> is an example of an estimated sync error for the selected checkpoints. <b>Uncertain (~120 ms after selection)</b> means the plan provides an estimate and the acoustic measurement for the section remains uncertain.</li>
+  <li><b>Reviewed</b>, <b>Dub 120 ms early</b> and <b>Dub 120 ms late</b> are examples of manual review results. A value beside the eye icon indicates how far the dub was moved earlier or later during that review.</li>
+  <li>A hyphen (<b>-</b>) can appear if the selection or correction makes the plan invalid. Check the cell tooltip and review the cut limits or checkpoint selection.</li>
+</ul>
+<p>When <b>Review</b> appears next to a result or <b>Review break/delay</b> appears as a link, use it to <a href="help:checkpoints.compare">cycle through the available comparison points</a>.</p>
+<h2><a name="checkpoints.compare"></a>Compare in Segmented Analysis</h2>
+<p><img src="help-image:segment-compare" width="215" alt="Uncertain sync with the Review link in the cell"></p>
+<p class="figure-caption">Click the Review link to go to the first comparison point.</p>
+<ol>
+  <li>Click <b>Review</b> or <b>Review break/delay</b> in the <b>Sync</b> column when it appears. The player seeks to a comparison time and prepares the preview.</li>
+  <li>Press <b>Play</b> and switch between <a href="help:player.audio">Original audio and Adjusted dub</a> to compare the voice against the picture or reference track.</li>
+  <li>Click the link again to cycle through the available times. If there is one time, the player returns to it.</li>
+</ol>
+<p>If the notice is plain text, select the row and seek with the player or waveforms.</p>
+<h2><a name="checkpoints.smart-sync"></a>SmartSync</h2>
+<p>Check a row and click its <b>SmartSync</b> wand when available. SmartSync compares the tracks in the interval and updates <b>Adjusted dub</b> if the correction passes validation. Click the same button to cancel while it runs.</p>
+<p>Hover afterward for confirmation, correction, an inconclusive result or an error. Check the <b>Sync</b> column and listen before moving to another section.</p>
+<p>See how to <a href="help:smart-sync.execute">analyze the initial interval or entire audio</a> and <a href="help:smart-sync.status">read wand colors</a>.</p>
+<h2><a name="checkpoints.move"></a>Move audio</h2>
+<p>This column appears when <b>Move audio</b> is on or saved moves exist. It shows the move in milliseconds for each interval in the row. Hover to read the interval times.</p>
+<p>With the mode on and the interval available, left-double-click to edit. If the row has multiple intervals, choose the one to adjust. Enter <b>0</b> or right-double-click to clear its move.</p>

@@ -9,15 +9,21 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
+from time import monotonic
 
 import numpy as np
-from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt, QTimer, Signal
+from shiboken6 import isValid
+from PySide6.QtCore import QElapsedTimer, QEvent, QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from ui.styles import tema_cobalto_ativo
 from ui.widgets.tooltips import is_mpv_fullscreen_widget, show_preview_tooltip
 from utils.media_preview_texts import preview_text as _t
+from utils.number_format import format_milliseconds
+from utils.waveform_memory import peak_chunk_bytes
+from utils.waveform_overview import overview_gaps
+from utils.waveform_notice import WaveformNotice
 
 
 class WaveformWidget(QWidget):
@@ -32,6 +38,8 @@ class WaveformWidget(QWidget):
     seekFinished = Signal()
     navigationStarted = Signal()
     viewChanged = Signal(float, float)
+    zoomInteraction = Signal(bool)  # True: comando de zoom; False: restauração/limpeza.
+    resolutionChanged = Signal()
     chunkEvicted = Signal(float)
     footerChanged = Signal()
     loopSelectionStarted = Signal()
@@ -42,12 +50,15 @@ class WaveformWidget(QWidget):
     MIN_SPAN = 0.05
     MAX_SPAN = 300.0
     RULER_HEIGHT = 22.0
-    NEEDLE_HEAD_WIDTH = 10.0
-    NEEDLE_HEAD_HEIGHT = 6.0
+    CHART_SIDE_MARGIN = 10
+    HANDLE_RADIUS = 4.0
     NEEDLE_HEAD_HIT_PADDING = 4.0
     PREVIEW_COLOR = "#C026D3"
+    ZOOM_DURATION_MS = 140
+    ZOOM_FRAME_MS = 16
+    RESIZE_HOVER_MS = 150
 
-    def __init__(self, parent=None, is_dark: bool = True):
+    def __init__(self, parent=None, is_dark: bool = True, *, loading_text_key: str = "wave_loading"):
         super().__init__(parent)
         self.is_dark = is_dark
         self._duration = 0.0
@@ -57,19 +68,46 @@ class WaveformWidget(QWidget):
         self._view_end = self.INITIAL_SPAN
         self._gain = 1.0
         self._chunks: OrderedDict[float, dict] = OrderedDict()
+        self._overview_chunks = {}
+        self.chunk_limit = self.MAX_CHUNKS
+        self.chunk_keep_range = (0., math.inf)
+        self.chunk_keep_points = frozenset()
+        self.chunk_byte_limit = None
+        self._peak_detail = None
         self._revision = 0
         self._envelope_key = None
         self._envelopes = []
         self._last_emitted_view = None
         self._drag_mode = None
         self._wheel_enabled = False
+        self._wheel_peer: WaveformWidget | None = None
+        self._zoom_target = None
+        self._zoom_origin = None
+        self._zoom_started_ms = 0
+        self._zoom_deadline_ms = 0
+        self._zoom_last_frame_ms = 0
+        self._zoom_clock = QElapsedTimer()
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._zoom_timer.setInterval(self.ZOOM_FRAME_MS)
+        self._zoom_timer.timeout.connect(self._advance_zoom)
         self._press_position = QPointF()
         self._pan_x = 0.0
         self._pan_start = 0.0
         self._pan_span = self.INITIAL_SPAN
         self._message = ""
+        self._loading_text_key = loading_text_key
+        self._loading_notice = None
+        self._loading_stage = None
+        self._loading_suppressed = False
+        self._loading_after_edit = False
+        self._loading_timer = QTimer(self)
+        self._loading_timer.setSingleShot(True)
+        self._loading_timer.timeout.connect(self.update)
         self._selection_detail = ""
         self._audio_watermark = ""
+        self._original_watermark = False
+        self._initial_delay_text = ""
         self._preview_highlight = False
         self._reference_marker = None
         self._footer_visible = True
@@ -78,26 +116,37 @@ class WaveformWidget(QWidget):
         self._loop_enabled = False
         self._loop_selection = None
         self._loop_anchor = 0.0
+        self._loop_drag_part = None
+        self._loop_drag_range = None
+        self._resize_hover_target = None
+        self._resize_hover_position = QPointF()
+        self._resize_hover_timer = QTimer(self)
+        self._resize_hover_timer.setSingleShot(True)
+        self._resize_hover_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._resize_hover_timer.setInterval(self.RESIZE_HOVER_MS)
+        self._resize_hover_timer.timeout.connect(self._finish_resize_hover)
         self.setMinimumHeight(160)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setAccessibleName(_t("wave_name"))
-        self.setToolTip(_t("wave_tip"))
         self.setProperty("customPreviewTooltip", True)
-        QApplication.instance().installEventFilter(self)
 
     def set_duration(self, seconds: float) -> None:
-        value = self._finite(seconds, 0.0)
+        duration = max(0.0, self._finite(seconds, 0.0))
         previous = self._duration
-        self._duration = max(0.0, value)
+        previous_maximum_span = self._maximum_span()
+        self._duration = duration
         self._position = self._clamp_time(self._position)
         if self._loop_selection is not None:
             self._set_loop_selection(*self._loop_selection)
-        span = self.INITIAL_SPAN if previous <= 0.0 else self._view_end - self._view_start
-        start = self._position - span / 2.0 if previous <= 0.0 else self._view_start
-        self._set_view(start, span)
+        if (previous <= 0.0 or
+                (previous_maximum_span != self._maximum_span()
+                 and math.isclose(self._span(), previous_maximum_span))):
+            self.reset_zoom()
+        else:
+            self._set_view(self._view_start, self._span())
 
     def set_position(self, seconds: float, follow: bool = True) -> None:
         value = self._clamp_time(self._finite(seconds, self._position))
@@ -125,10 +174,11 @@ class WaveformWidget(QWidget):
             self.update()
             self.footerChanged.emit()
 
-    def set_audio_watermark(self, text: str) -> None:
-        """Identifica visualmente o áudio selecionado sem alterar a waveform."""
-        if text != self._audio_watermark:
+    def set_audio_watermark(self, text: str, *, original: bool = False) -> None:
+        """Identifica visualmente a faixa, independentemente do idioma do rótulo."""
+        if (text, original) != (self._audio_watermark, self._original_watermark):
             self._audio_watermark = text
+            self._original_watermark = original
             self.update()
 
     def set_preview_highlight(self, enabled: bool) -> None:
@@ -136,6 +186,15 @@ class WaveformWidget(QWidget):
         enabled = bool(enabled)
         if enabled != self._preview_highlight:
             self._preview_highlight = enabled
+            self.update()
+
+    def set_initial_delay(self, seconds: float | None, *, uncertain: bool = False) -> None:
+        value = self._finite(seconds, None)
+        key = "initial_delay_uncertain" if uncertain else "initial_delay"
+        text = (_t(key, value=format_milliseconds(value * 1000, always_sign=True))
+                if value is not None else "")
+        if text != self._initial_delay_text:
+            self._initial_delay_text = text
             self.update()
 
     def set_reference_marker(self, seconds: float | None, label: str = "", tooltip: str = "") -> None:
@@ -146,11 +205,13 @@ class WaveformWidget(QWidget):
         self._envelope_key = None
         self.update()
 
-    def center_on(self, seconds: float, include: float | None = None) -> None:
-        """Centraliza a régua no destino e inclui uma referência próxima."""
+    def center_on(self, seconds: float, include: float | None = None, *, keep_span: bool = False) -> None:
+        """Centraliza no destino, com a opção de manter a duração visível."""
         center = self._clamp_time(self._finite(seconds, self._position))
-        other = self._finite(include, center)
-        span = min(self.MAX_SPAN, max(self._span(), 2.0 * abs(other - center) + 2.0))
+        span = self._span()
+        if not keep_span:
+            other = self._finite(include, center)
+            span = min(self.MAX_SPAN, max(span, 2.0 * abs(other - center) + 2.0))
         self._set_view(center - span / 2.0, span)
 
 
@@ -158,7 +219,9 @@ class WaveformWidget(QWidget):
         self._loop_enabled = bool(enabled)
         if self._drag_mode == "loop":
             self._drag_mode = None
-        self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.OpenHandCursor)
+            self._loop_drag_range = None
+        self._clear_resize_hover()
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.update()
 
     def loop_range(self) -> tuple[float, float] | None:
@@ -191,12 +254,8 @@ class WaveformWidget(QWidget):
         self._needle_visible = bool(visible)
         self.update()
 
-    def add_chunk(self, chunk: dict) -> None:
-        """Ajunta ``{start, end, peaks: ndarray[N, 2], step}`` ao cache limitado.
-
-        As duas colunas contêm as amplitudes mínima e máxima de cada intervalo.
-        Um trecho sem dados mantém a aparência de região pendente, não de silêncio.
-        """
+    @staticmethod
+    def _peak_chunk(chunk):
         try:
             start = float(chunk["start"])
             end = float(chunk["end"])
@@ -209,37 +268,105 @@ class WaveformWidget(QWidget):
                 or peaks.ndim != 2 or peaks.shape[1] != 2 or len(peaks) == 0):
             return
         peaks = np.nan_to_num(peaks, nan=0.0, posinf=1.0, neginf=-1.0)
-        peaks = np.clip(peaks, -1.0, 1.0)
+        np.clip(peaks, -1.0, 1.0, out=peaks)
         peaks.sort(axis=1)
         end = min(end, start + len(peaks) * step)
-        self._chunks[start] = {"start": start, "end": end, "step": step, "peaks": peaks}
+        return {"start": start, "end": end, "step": step, "peaks": peaks}
+
+    def add_chunk(self, chunk: dict) -> None:
+        """Guarda os extremos mínimo e máximo da faixa no intervalo informado."""
+        chunk = self._peak_chunk(chunk)
+        if chunk is None:
+            return
+        self.store_peak_chunk(chunk)
+
+    def store_peak_chunk(self, chunk: dict) -> None:
+        """Insere um bloco já validado, inclusive ao restaurar o histórico."""
+        start = chunk["start"]
+        self._chunks[start] = chunk
         self._chunks.move_to_end(start)
-        while len(self._chunks) > self.MAX_CHUNKS:
-            evicted = next((key for key, item in self._chunks.items()
-                            if item["end"] <= self._view_start or item["start"] >= self._view_end),
-                           next(iter(self._chunks)))
-            del self._chunks[evicted]
+        redraw = chunk["end"] > self._view_start and start < self._view_end
+        redraw |= self.trim_peak_chunks()
+        if redraw:
+            self._peaks_changed()
+
+    def trim_peak_chunks(self) -> bool:
+        redraw = False
+        byte_limit = self.chunk_byte_limit
+        used = sum(map(peak_chunk_bytes, self._chunks.values())) if byte_limit is not None else 0
+        while (len(self._chunks) > self.chunk_limit
+               or byte_limit is not None and used > byte_limit):
+            center = (self._view_start + self._view_end) / 2
+            keep_start, keep_end = self.chunk_keep_range
+            evicted = max(self._chunks, key=lambda key: (
+                byte_limit is not None and not (
+                    key < self._view_end and self._view_start < self._chunks[key]["end"]),
+                key not in self.chunk_keep_points,
+                not keep_start <= key < keep_end,
+                abs((key + self._chunks[key]["end"]) / 2 - center)))
+            old = self._chunks.pop(evicted)
+            used -= peak_chunk_bytes(old)
+            redraw |= old["end"] > self._view_start and evicted < self._view_end
             self.chunkEvicted.emit(evicted)
+        return redraw
+
+    def _peaks_changed(self):
         self._revision += 1
         self._envelope_key = None
         self.update()
 
+    def detail_range(self):
+        """Pede amostras individuais quando o pixel físico cobre menos de 1 ms."""
+        if self._span() >= .001 * self._plot_rect().width() * self.devicePixelRatioF():
+            return None
+        start = float(max(0, math.floor(self._view_start - .25)))
+        end = min(self._duration, math.ceil(self._view_end + .25))
+        if end > start:
+            return start, end
+
+    def set_peak_detail(self, chunk):
+        if chunk is None and self._peak_detail is None:
+            return
+        self._peak_detail = None if chunk is None else self._peak_chunk(chunk)
+        self._peaks_changed()
+
+    def clear_overview(self):
+        if self._overview_chunks:
+            self._overview_chunks.clear()
+            self._peaks_changed()
+
+    def add_overview_chunk(self, chunk):
+        chunk = self._peak_chunk(chunk)
+        if chunk is not None:
+            self._overview_chunks[chunk["start"]] = chunk
+            if chunk["end"] > self._view_start and chunk["start"] < self._view_end:
+                self._peaks_changed()
+
     def clear_chunks(self) -> None:
         """Troca os dados do áudio, preservando régua, seleção e amplitude."""
         self._chunks.clear()
+        self._overview_chunks.clear()
+        self._peak_detail = None
         self._message = ""
+        self._reset_loading_notice(clear_stage=True)
         self._revision += 1
         self._envelope_key = None
         self._envelopes = []
         self.update()
 
     def clear(self) -> None:
+        self.zoomInteraction.emit(False)
+        self.stop_zoom_animation()
+        self._initial_delay_text = ""
         self._chunks.clear()
+        self._overview_chunks.clear()
+        self._peak_detail = None
         self._duration = 0.0
         self._position = 0.0
         self._view_start = 0.0
         self._view_end = self.INITIAL_SPAN
         self._message = ""
+        self._reset_loading_notice(clear_stage=True)
         self._selection_detail = ""
         self._reference_marker = None
         self._revision += 1
@@ -251,7 +378,16 @@ class WaveformWidget(QWidget):
         self._emit_view()
         self.update()
 
-    def zoom(self, factor: float, anchor: float | None = None) -> None:
+    def _maximum_span(self) -> float:
+        return min(self._duration, self.MAX_SPAN) if self._duration > 0.0 else self.INITIAL_SPAN
+
+    def reset_zoom(self) -> None:
+        """Exibe o maior intervalo permitido ao redor da agulha."""
+        self.zoomInteraction.emit(False)
+        span = self._maximum_span()
+        self._set_view(self._position - span / 2.0, span)
+
+    def zoom(self, factor: float, anchor: float | None = None, *, smooth=False, center_anchor=False) -> None:
         factor = self._finite(factor, 1.0)
         if factor <= 0.0:
             return
@@ -261,10 +397,80 @@ class WaveformWidget(QWidget):
                 self._view_start + span / 2.0
             )
         anchor = self._clamp_time(self._finite(anchor, self._view_start + span / 2.0))
-        fraction = max(0.0, min(1.0, (anchor - self._view_start) / span))
-        limit = min(self._duration, self.MAX_SPAN) if self._duration > 0.0 else self.INITIAL_SPAN
-        new_span = max(min(self.MIN_SPAN, limit), min(limit, span / factor))
-        self._set_view(anchor - new_span * fraction, new_span)
+        fraction = .5 if center_anchor else max(0.0, min(1.0, (anchor - self._view_start) / span))
+        limit = self._maximum_span()
+        driver = self._view_animation_driver()
+        target_span = driver._zoom_target[1] if smooth and driver._zoom_target is not None else span
+        new_span = max(min(self.MIN_SPAN, limit), min(limit, target_span / factor))
+        start, new_span = self._bounded_view(anchor - new_span * fraction, new_span)
+        if not smooth or (abs(start - self._view_start) < 1e-12 and abs(new_span - span) < 1e-12):
+            self._set_view(start, new_span)
+        else:
+            driver._animate_view((self._view_start, span), (start, new_span))
+        self.zoomInteraction.emit(True)
+
+    def _view_animation_driver(self) -> WaveformWidget:
+        peer = self._wheel_peer
+        if self._zoom_target is None and peer is not None and peer._zoom_target is not None:
+            return peer
+        return self
+
+    def _animate_view(self, origin: tuple[float, float], target: tuple[float, float]) -> None:
+        if self._zoom_target is None:
+            self._zoom_clock.start()
+            self._zoom_last_frame_ms = 0
+            now = 0
+        else:
+            now = self._zoom_clock.elapsed()
+        self._zoom_origin = origin
+        self._zoom_target = target
+        # Mede a próxima transição a partir do último frame apresentado.
+        # Assim, eventos entre dois frames não zeram todo o avanço visual.
+        self._zoom_started_ms = self._zoom_last_frame_ms
+        self._zoom_deadline_ms = now + self.ZOOM_DURATION_MS
+        # Preserva a cadência do par: reiniciar o timer em cada evento faria
+        # a animação esperar a roda parar em dispositivos de alta frequência.
+        if not self._zoom_timer.isActive():
+            self._zoom_timer.start()
+
+    def _pan_with_wheel(self, offset: float) -> None:
+        driver = self._view_animation_driver()
+        start, span = self._view_start, self._span()
+        pending = driver._zoom_target
+        if pending is not None and driver._zoom_origin[1] == pending[1]:
+            # Uma navegação lateral acumula posição com a mesma largura.
+            # Ao trocar do zoom para Ctrl + roda, use o intervalo já exibido.
+            start, span = pending
+        target = self._bounded_view(start + offset, span)
+        if abs(target[0] - self._view_start) < 1e-12:
+            self.stop_zoom_animation()
+        elif target != pending:
+            driver._animate_view((self._view_start, span), target)
+
+    def stop_zoom_animation(self) -> None:
+        """Interrompe no intervalo visível, sem mudar seleção ou áudio."""
+        for waveform in (self, self._wheel_peer):
+            if waveform is not None:
+                waveform._zoom_timer.stop()
+                waveform._zoom_target = None
+                waveform._zoom_origin = None
+
+    def _advance_zoom(self) -> None:
+        if self._zoom_target is None:
+            return
+        elapsed = self._zoom_clock.elapsed()
+        progress = max(0.0, min(1.0, (elapsed - self._zoom_started_ms) /
+                               max(1, self._zoom_deadline_ms - self._zoom_started_ms)))
+        self._zoom_last_frame_ms = elapsed
+        eased = 1.0 - (1.0 - progress) ** 3  # Ease Out cúbico.
+        start, span = self._zoom_origin
+        target_start, target_span = self._zoom_target
+        if progress >= 1.0:
+            self.stop_zoom_animation()
+            self._set_view(target_start, target_span, preserve_zoom=True)
+        else:
+            self._set_view(start + (target_start - start) * eased,
+                           span + (target_span - span) * eased, preserve_zoom=True)
 
     def set_gain(self, gain: float) -> None:
         value = max(0.05, min(32.0, self._finite(gain, self._gain)))
@@ -277,17 +483,17 @@ class WaveformWidget(QWidget):
     def visible_range(self) -> tuple[float, float]:
         return self._view_start, self._view_end
 
-    def set_visible_range(self, start: float, end: float) -> None:
+    def set_visible_range(self, start: float, end: float, *, preserve_zoom=False) -> None:
         """Enquadra um intervalo na régua, respeitando os limites de zoom."""
         start = self._clamp_time(self._finite(start, self._view_start))
         end = self._clamp_time(self._finite(end, self._view_end))
         start, end = sorted((start, end))
-        self._set_view(start, end - start)
+        self._set_view(start, end - start, preserve_zoom=preserve_zoom)
 
     def has_chunk(self, start: float) -> bool:
         """Informa se o trecho identificado pelo início já está no cache."""
         value = self._finite(start, -1.0)
-        return any(abs(key - value) < 1e-6 for key in self._chunks)
+        return value in self._chunks or any(abs(key - value) < 1e-6 for key in self._chunks)
 
     def has_range(self, start: float, end: float) -> bool:
         """Verifica cobertura contínua, levando em conta o fim real de cada trecho."""
@@ -323,7 +529,35 @@ class WaveformWidget(QWidget):
 
     def set_message(self, message: str) -> None:
         """Permite ao diálogo informar carregamento ou indisponibilidade do áudio."""
-        self._message = str(message)
+        message = str(message)
+        if message != self._message:
+            self._message = message
+            self.update()
+
+    def enable_stable_loading(self):
+        self._loading_notice = WaveformNotice()
+        self.update()
+
+    def _reset_loading_notice(self, *, clear_stage=False):
+        if self._loading_notice is not None:
+            self._loading_notice.reset()
+        self._loading_timer.stop()
+        if clear_stage:
+            self._loading_stage = None
+            self._loading_after_edit = False
+
+    def set_loading_stage(self, stage):
+        if stage != self._loading_stage:
+            self._loading_stage = stage
+            self.update()
+
+    def set_loading_suppressed(self, suppressed, *, editing=False):
+        if suppressed == self._loading_suppressed:
+            return
+        if editing:
+            self._loading_after_edit = True
+        self._loading_suppressed = suppressed
+        self._reset_loading_notice()
         self.update()
 
     @staticmethod
@@ -348,10 +582,16 @@ class WaveformWidget(QWidget):
     def _clamp_time(self, value: float) -> float:
         return max(0.0, min(self._duration, value)) if self._duration > 0.0 else max(0.0, value)
 
-    def _set_view(self, start: float, span: float) -> None:
+    def _bounded_view(self, start: float, span: float) -> tuple[float, float]:
         limit = self._duration if self._duration > 0.0 else max(self.INITIAL_SPAN, self._position)
         span = min(limit, self.MAX_SPAN, max(min(self.MIN_SPAN, limit), span))
         start = max(0.0, min(max(0.0, limit - span), start))
+        return start, span
+
+    def _set_view(self, start: float, span: float, *, preserve_zoom=False) -> None:
+        if not preserve_zoom:
+            self.stop_zoom_animation()
+        start, span = self._bounded_view(start, span)
         self._view_start, self._view_end = start, start + span
         self._envelope_key = None
         self._emit_view()
@@ -367,7 +607,7 @@ class WaveformWidget(QWidget):
     def _chart_rect(self) -> QRectF:
         bottom = 30.0 if self._footer_visible else 1.0
         top = self.RULER_HEIGHT if self._ruler_visible else 0.0
-        return QRectF(10.0, top, max(1.0, self.width() - 20.0),
+        return QRectF(self.CHART_SIDE_MARGIN, top, max(1.0, self.width() - 2 * self.CHART_SIDE_MARGIN),
                       max(1.0, self.height() - top - bottom))
 
     def _plot_rect(self) -> QRectF:
@@ -388,14 +628,45 @@ class WaveformWidget(QWidget):
         rect = self._plot_rect()
         return rect.left() + (seconds - self._view_start) / self._span() * rect.width()
 
+    def _loop_part_at(self, point: QPointF) -> str | None:
+        if self._loop_selection is None or not self._plot_rect().contains(point):
+            return None
+        start, end = self._loop_selection
+        x = point.x()
+        left, right = self._x_at(start), self._x_at(end)
+        left_distance = abs(x - left) if self._view_start <= start <= self._view_end else float("inf")
+        right_distance = abs(x - right) if self._view_start <= end <= self._view_end else float("inf")
+        if min(left_distance, right_distance) <= 6:
+            return "left" if left_distance <= right_distance else "right"
+        return "body" if left < x < right else None
+
+    def _drag_loop_to(self, x: float) -> None:
+        if self._loop_drag_range is None:
+            self._set_loop_selection(self._loop_anchor, self._time_at(x))
+            return
+        start, end = self._loop_drag_range
+        delta = (x - self._press_position.x()) / self._plot_rect().width() * self._pan_span
+        if self._loop_drag_part == "body":
+            delta = max(-start, min(delta, self._duration - end))
+            self._set_loop_selection(start + delta, end + delta)
+        else:
+            minimum = min(0.001, end - start)
+            if self._loop_drag_part == "left":
+                self._set_loop_selection(min(start + delta, end - minimum), end)
+            else:
+                self._set_loop_selection(start, max(end + delta, start + minimum))
+
     def mousePressEvent(self, event) -> None:
         self.setFocus(Qt.FocusReason.MouseFocusReason)
-        self._wheel_enabled = True
+        self._set_wheel_enabled(True)
         self._press_position = event.position()
         self._pan_x = event.position().x()
         self._pan_start = self._view_start
         self._pan_span = self._span()
-        if event.button() == Qt.MouseButton.MiddleButton or (
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._drag_mode = "middle_pending"
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif (
             event.button() == Qt.MouseButton.LeftButton
             and event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         ):
@@ -406,13 +677,17 @@ class WaveformWidget(QWidget):
             if (self._loop_enabled and not self._over_needle_head(event.position())
                     and 0 <= event.position().y() <= self._plot_rect().bottom()):
                 self._drag_mode = "loop"
-                self._loop_anchor = self._time_at(event.position().x())
-                self._set_loop_selection(self._loop_anchor, self._loop_anchor)
+                self._loop_drag_part = self._loop_part_at(event.position())
+                self._loop_drag_range = self._loop_selection if self._loop_drag_part else None
+                if self._loop_drag_part is None:
+                    self._loop_anchor = self._time_at(event.position().x())
+                    self._set_loop_selection(self._loop_anchor, self._loop_anchor)
                 self.loopSelectionStarted.emit()
-                self.setCursor(Qt.CursorShape.CrossCursor)
+                self.setCursor(Qt.CursorShape.ClosedHandCursor if self._loop_drag_part == "body"
+                               else Qt.CursorShape.SplitHCursor)
             elif self._over_needle(event.position()):
                 self._drag_mode = "seek"
-                self.setCursor(Qt.CursorShape.SizeHorCursor)
+                self.setCursor(Qt.CursorShape.SplitHCursor)
                 self._seek_at(event.position().x())
                 self.update()
             else:
@@ -426,17 +701,17 @@ class WaveformWidget(QWidget):
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:
-        if self._drag_mode == "pending":
+        if self._drag_mode in ("pending", "middle_pending"):
             if (event.position() - self._press_position).manhattanLength() >= QApplication.startDragDistance():
                 self._drag_mode = "pan"
                 self.navigationStarted.emit()
         if self._drag_mode == "loop":
-            self._set_loop_selection(self._loop_anchor, self._time_at(event.position().x()))
+            self._drag_loop_to(event.position().x())
         elif self._drag_mode == "seek":
             self._seek_at(event.position().x())
         elif self._drag_mode == "pan":
             self._pan_to(event.position().x())
-        elif self._drag_mode == "pending":
+        elif self._drag_mode in ("pending", "middle_pending"):
             pass
         else:
             self._update_pointer(event.position())
@@ -448,9 +723,22 @@ class WaveformWidget(QWidget):
         if self._drag_mode:
             seek_finished = self._drag_mode in ("pending", "seek")
             if self._drag_mode == "loop":
-                self._set_loop_selection(self._loop_anchor, self._time_at(event.position().x()))
+                if event.button() != Qt.MouseButton.LeftButton:
+                    event.ignore()
+                    return
+                self._drag_loop_to(event.position().x())
+                self._loop_drag_range = None
             elif self._drag_mode in ("pending", "seek"):
                 self._seek_at(event.position().x())
+            elif self._drag_mode == "middle_pending":
+                if event.button() != Qt.MouseButton.MiddleButton:
+                    event.ignore()
+                    return
+                self.navigationStarted.emit()
+                if (event.position() - self._press_position).manhattanLength() >= QApplication.startDragDistance():
+                    self._pan_to(event.position().x())
+                else:
+                    self.reset_zoom()
             elif self._drag_mode == "pan":
                 self._pan_to(event.position().x())
             self._drag_mode = None
@@ -463,9 +751,9 @@ class WaveformWidget(QWidget):
             super().mouseReleaseEvent(event)
 
     def _needle_head_rect(self) -> QRectF:
-        return QRectF(self._x_at(self._position) - self.NEEDLE_HEAD_WIDTH / 2,
+        return QRectF(self._x_at(self._position) - self.HANDLE_RADIUS,
                       self._plot_rect().top() - 2.0,
-                      self.NEEDLE_HEAD_WIDTH, self.NEEDLE_HEAD_HEIGHT)
+                      2 * self.HANDLE_RADIUS, 2 * self.HANDLE_RADIUS)
 
     def _over_needle_head(self, point: QPointF) -> bool:
         padding = self.NEEDLE_HEAD_HIT_PADDING
@@ -480,10 +768,36 @@ class WaveformWidget(QWidget):
                      and abs(point.x() - self._x_at(self._position)) <= 6))
 
     def _update_pointer(self, point: QPointF) -> None:
-        self.setCursor(Qt.CursorShape.SizeHorCursor if self._over_needle_head(point)
-                       else Qt.CursorShape.CrossCursor if self._loop_enabled
-                       else Qt.CursorShape.SizeHorCursor if self._over_needle(point)
-                       else Qt.CursorShape.OpenHandCursor)
+        if self._over_needle_head(point):
+            target = "needle"
+        elif self._loop_enabled:
+            part = self._loop_part_at(point)
+            target = ("loop", part) if part in ("left", "right") else None
+        else:
+            target = "needle" if self._over_needle(point) else None
+        if target is None:
+            self._clear_resize_hover()
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self._wait_for_resize_hover(target, point)
+
+    def _wait_for_resize_hover(self, target, point: QPointF) -> None:
+        self._resize_hover_position = QPointF(point)
+        if target != self._resize_hover_target:
+            self._resize_hover_target = target
+            if self.cursor().shape() == Qt.CursorShape.SplitHCursor:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self._resize_hover_timer.start()
+        elif not self._resize_hover_timer.isActive():
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+
+    def _finish_resize_hover(self) -> None:
+        if self._resize_hover_target is not None and self._drag_mode is None:
+            self._update_pointer(self._resize_hover_position)
+
+    def _clear_resize_hover(self) -> None:
+        self._resize_hover_timer.stop()
+        self._resize_hover_target = None
 
     def _pan_to(self, x: float) -> None:
         offset = (self._pan_x - x) / self._plot_rect().width() * self._pan_span
@@ -495,20 +809,56 @@ class WaveformWidget(QWidget):
             self.set_position(seconds, follow=False)
         self.seekRequested.emit(seconds)
 
+    def pair_wheel_with(self, peer: WaveformWidget) -> None:
+        self._wheel_peer = peer
+        peer._wheel_peer = self
+
+    def _set_wheel_enabled(self, enabled: bool) -> None:
+        for waveform in (self, self._wheel_peer):
+            if waveform is not None and isValid(waveform):
+                if waveform._wheel_enabled != enabled:
+                    waveform._wheel_enabled = enabled
+                    app = QApplication.instance()
+                    if app is not None:
+                        if enabled:
+                            app.installEventFilter(waveform)
+                        else:
+                            app.removeEventFilter(waveform)
+                waveform.setProperty("checkpointLocalWheel", enabled)
+
     def focusOutEvent(self, event) -> None:
-        self._wheel_enabled = False
+        self._set_wheel_enabled(False)
         super().focusOutEvent(event)
 
+    def hideEvent(self, event):
+        self._reset_loading_notice()
+        self._set_wheel_enabled(False)
+        super().hideEvent(event)
+
     def eventFilter(self, watched, event) -> bool:
+        if not isinstance(watched, QObject) or not isValid(watched):
+            return False
         # Um clique fora também desativa a roda quando o alvo (por exemplo
         # um rótulo) não recebe foco e a waveform continua com o foco do Qt.
         if self._wheel_enabled and event.type() == QEvent.Type.MouseButtonPress:
-            if watched is not self and (not isinstance(watched, QWidget)
-                                        or not self.isAncestorOf(watched)):
-                self._wheel_enabled = False
-        return super().eventFilter(watched, event)
+            if not isinstance(watched, QWidget) or not any(
+                watched is waveform or waveform.isAncestorOf(watched)
+                for waveform in (self, self._wheel_peer)
+                if waveform is not None and isValid(waveform)
+            ):
+                self._set_wheel_enabled(False)
+        # Filtro global: nunca encaminhar objetos alheios ao filtro nativo de QWidget.
+        return False
 
     def event(self, event) -> bool:
+        event_type = event.type()
+        if event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.Hide):
+            self.stop_zoom_animation()
+        if event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                          QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.WindowDeactivate):
+            self._clear_resize_hover()
+            if self._drag_mode is None and self.cursor().shape() == Qt.CursorShape.SplitHCursor:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
         if (event.type() == QEvent.Type.ToolTip
                 and self._over_needle_head(QPointF(event.pos()))):
             padding = self.NEEDLE_HEAD_HIT_PADDING
@@ -526,7 +876,10 @@ class WaveformWidget(QWidget):
             over_line = (rect.top() <= point.y() <= rect.bottom()
                          and abs(point.x() - self._x_at(marker["time"])) <= 6.0)
             if marker["tooltip"] and (over_line or self._reference_label_rect().contains(point)):
-                show_preview_tooltip(event.globalPos(), marker["tooltip"], self)
+                x = self._x_at(marker["time"])
+                line = QRectF(x - 6, rect.top(), 12, rect.height())
+                area = line if over_line else self._reference_label_rect()
+                show_preview_tooltip(event.globalPos(), marker["tooltip"], self, area.toAlignedRect())
                 event.accept()
                 return True
         if event.type() == QEvent.Type.ToolTip and is_mpv_fullscreen_widget(self) and self.toolTip():
@@ -536,15 +889,13 @@ class WaveformWidget(QWidget):
         return super().event(event)
 
     def wheelEvent(self, event) -> None:
-        if not self._wheel_enabled or not self.hasFocus():
+        if not self._wheel_enabled or not (
+            self.hasFocus() or self._wheel_peer is not None and self._wheel_peer.hasFocus()
+        ):
             event.ignore()
             return
         delta = event.angleDelta().y() or event.angleDelta().x()
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            if delta:
-                self.navigationStarted.emit()
-                self.zoom(1.25 ** (max(-1200, min(1200, delta)) / 120.0), self._time_at(event.position().x()))
-        else:
             pixel_delta = event.pixelDelta().x() or event.pixelDelta().y()
             if pixel_delta:
                 # Scroll vertical para cima avança no tempo; o movimento
@@ -556,12 +907,19 @@ class WaveformWidget(QWidget):
                 offset = direction * delta / 120.0 * self._span() * 0.15
             if offset:
                 self.navigationStarted.emit()
-            self._set_view(self._view_start + offset, self._span())
+                self._pan_with_wheel(offset)
+        else:
+            zoom_delta = event.angleDelta().y() or event.pixelDelta().y()
+            if zoom_delta:
+                self.navigationStarted.emit()
+                self.zoom(1.25 ** (max(-1200, min(1200, zoom_delta)) / 120.0),
+                          self._time_at(event.position().x()), smooth=True)
         event.accept()
 
     def resizeEvent(self, event) -> None:
         self._envelope_key = None
         super().resizeEvent(event)
+        self.resolutionChanged.emit()
         QTimer.singleShot(0, self._emit_view)
 
     def _palette(self) -> dict[str, str]:
@@ -593,6 +951,18 @@ class WaveformWidget(QWidget):
             key=lambda chunk: chunk["start"],
         )
 
+    def _display_chunks(self, chunks):
+        if not self._overview_chunks:
+            return chunks
+        # A visão geral serve apenas para pintura, não para has_range, PCM,
+        # validação de emendas ou a confirmação de uma leitura de edição.
+        gaps = self._missing_ranges(chunks)
+        provisional = overview_gaps(self._overview_chunks.values(), gaps, self.visible_range())
+        return sorted([*chunks, *provisional], key=lambda chunk: chunk["start"])
+
+    def _visible_peak_detail(self):
+        return self._peak_detail
+
     def _build_envelopes(self, rect: QRectF, chunks: list[dict]) -> list[tuple[list[QLineF], QPolygonF]]:
         """Colunas de um pixel físico, sem interpolar os extremos entre picos."""
         pixel_ratio = self.devicePixelRatioF()
@@ -603,31 +973,51 @@ class WaveformWidget(QWidget):
         half_height = max(1.0, rect.height() / 2.0 - 3.0)
         center = rect.center().y()
         seconds_per_pixel = self._span() / rect.width()
+        detail = self._visible_peak_detail() if seconds_per_pixel / pixel_ratio < .001 else None
         for chunk in chunks:
             start, end, step, peaks = chunk["start"], chunk["end"], chunk["step"], chunk["peaks"]
             left = max(rect.left(), self._x_at(start))
             right = min(rect.right(), self._x_at(end))
+            if right <= left or len(peaks) == 0:
+                continue
+            pixels = np.arange(math.floor(left * pixel_ratio), math.ceil(right * pixel_ratio))
+            pixel_left = np.maximum(left, pixels / pixel_ratio)
+            pixel_right = np.minimum(right, (pixels + 1) / pixel_ratio)
+            valid = pixel_right > pixel_left
+            pixel_left, pixel_right = pixel_left[valid], pixel_right[valid]
+            time_left = self._view_start + (pixel_left - rect.left()) * seconds_per_pixel
+            time_right = self._view_start + (pixel_right - rect.left()) * seconds_per_pixel
+            minimum, maximum = self._pixel_extrema(time_left, time_right, start, step, peaks)
+            if detail is not None:
+                fine = (detail["start"] <= time_left) & (time_right <= detail["end"])
+                minimum[fine], maximum[fine] = self._pixel_extrema(
+                    time_left[fine], time_right[fine], detail["start"], detail["step"], detail["peaks"])
+            low = center - np.clip(minimum.astype(float) * self._gain, -1., 1.) * half_height
+            high = center - np.clip(maximum.astype(float) * self._gain, -1., 1.) * half_height
             columns, tips = [], []
-            for pixel in range(math.floor(left * pixel_ratio), math.ceil(right * pixel_ratio)):
-                pixel_left = max(left, pixel / pixel_ratio)
-                pixel_right = min(right, (pixel + 1) / pixel_ratio)
-                if pixel_right <= pixel_left:
-                    continue
-                time_left = self._view_start + (pixel_left - rect.left()) * seconds_per_pixel
-                time_right = self._view_start + (pixel_right - rect.left()) * seconds_per_pixel
-                first = max(0, min(len(peaks) - 1, int(math.floor((time_left - start) / step))))
-                stop = max(first + 1, min(len(peaks), int(math.ceil((time_right - start) / step))))
-                minimum = max(-1.0, min(1.0, float(peaks[first:stop, 0].min()) * self._gain))
-                maximum = max(-1.0, min(1.0, float(peaks[first:stop, 1].max()) * self._gain))
-                x = (pixel_left + pixel_right) / 2.0
-                upper = QPointF(x, center - maximum * half_height)
-                lower = QPointF(x, center - minimum * half_height)
+            for x, y_top, y_bottom in zip((pixel_left + pixel_right) / 2, high, low):
+                upper = QPointF(x, y_top)
+                lower = QPointF(x, y_bottom)
                 columns.append(QLineF(upper, lower))
                 tips.extend((upper, lower))
             if columns:
                 envelopes.append((columns, QPolygonF(tips)))
         self._envelope_key, self._envelopes = key, envelopes
         return envelopes
+
+    @staticmethod
+    def _pixel_extrema(left, right, start, step, peaks):
+        if not len(left):
+            return peaks[:0, 0], peaks[:0, 1]
+        last_bin = len(peaks) - 1
+        first = np.clip(np.floor((left - start) / step).astype(np.intp), 0, last_bin)
+        last = np.maximum(first, np.clip(np.ceil((right - start) / step).astype(np.intp) - 1, 0, last_bin))
+        # reduceat usa a borda direita exclusiva. Inclua o último bin à parte
+        # para que todos os índices usados pela redução sejam válidos.
+        indices = np.column_stack((first, last)).ravel()
+        minimum = np.minimum(np.minimum.reduceat(peaks[:, 0], indices)[::2], peaks[last, 0])
+        maximum = np.maximum(np.maximum.reduceat(peaks[:, 1], indices)[::2], peaks[last, 1])
+        return minimum, maximum
 
     def _missing_ranges(self, chunks: list[dict]) -> list[tuple[float, float]]:
         result = []
@@ -639,6 +1029,31 @@ class WaveformWidget(QWidget):
         if cursor < self._view_end:
             result.append((cursor, self._view_end))
         return result
+
+    def _gap_message(self, has_gap=None):
+        if self._loading_notice is None:
+            return self._message or _t(self._loading_text_key)
+        if has_gap is None:
+            has_gap = bool(self._missing_ranges(self._display_chunks(self._visible_chunks())))
+        if self._loading_suppressed:
+            self._reset_loading_notice()
+            return ""
+        if not has_gap:
+            self._loading_after_edit = False
+            self._reset_loading_notice()
+            return ""
+        # Erros e indisponibilidade são informações, não etapas de geração.
+        if self._message:
+            self._reset_loading_notice()
+            return self._message
+        requested = ("wave_updating" if self._loading_after_edit else
+                     self._loading_stage or "wave_generating")
+        visible, delay = self._loading_notice.resolve(monotonic(), requested)
+        if delay is None:
+            self._loading_timer.stop()
+        elif not self._loading_timer.isActive() or self._loading_timer.remainingTime() > delay:
+            self._loading_timer.start(delay)
+        return _t(visible) if visible else ""
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -654,7 +1069,7 @@ class WaveformWidget(QWidget):
         painter.fillRect(self.rect(), QColor(colors["background"]))
         painter.fillRect(chart, QColor(colors["plot"]))
         painter.fillRect(rect, QBrush(QColor(colors["missing"]), Qt.BrushStyle.BDiagPattern))
-        chunks = self._visible_chunks()
+        chunks = self._display_chunks(self._visible_chunks())
         for chunk in chunks:
             left = max(rect.left(), self._x_at(chunk["start"]))
             right = min(rect.right(), self._x_at(chunk["end"]))
@@ -697,8 +1112,6 @@ class WaveformWidget(QWidget):
         painter.save()
         painter.setClipRect(rect)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        column_pen = QPen(QColor(colors["wave"]), 0)
-        column_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
         # A linha de zero acompanha somente regiões já carregadas, sem
         # apresentar lacunas ainda não decodificadas como silêncio.
         painter.setPen(QPen(QColor(colors["wave"]), 0))
@@ -706,19 +1119,17 @@ class WaveformWidget(QWidget):
             left = max(rect.left(), self._x_at(chunk["start"]))
             right = min(rect.right(), self._x_at(chunk["end"]))
             painter.drawLine(QPointF(left, rect.center().y()), QPointF(right, rect.center().y()))
-        tip_pen = QPen(QColor(colors["wave"]), 0)
-        tip_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
-        for columns, tips in self._build_envelopes(rect, chunks):
-            painter.setPen(column_pen)
-            painter.drawLines(columns)
-            painter.setPen(tip_pen)
-            painter.drawPoints(tips)
+        self._draw_envelopes(painter, rect, self._build_envelopes(rect, chunks), QColor(colors["wave"]))
         painter.restore()
         painter.setPen(QColor(colors["dim"]))
-        message = self._message or _t("wave_loading")
-        for start, end in self._missing_ranges(chunks):
+        gaps = self._missing_ranges(chunks)
+        message = self._gap_message(bool(gaps))
+        if self._loading_notice is not None and gaps:
+            # Um único aviso por faixa, mesmo com várias lacunas.
+            gaps = [max(gaps, key=lambda gap: gap[1] - gap[0])]
+        for start, end in gaps:
             left, right = self._x_at(start), self._x_at(end)
-            if right - left >= metrics.horizontalAdvance(message) + 24:
+            if message and right - left >= metrics.horizontalAdvance(message) + 24:
                 painter.drawText(QRectF(left + 8, rect.top(), right - left - 16, rect.height()),
                                  Qt.AlignmentFlag.AlignCenter, message)
         painter.setPen(QPen(QColor(colors["grid"]), 1))
@@ -727,26 +1138,41 @@ class WaveformWidget(QWidget):
         if self._loop_enabled and self._loop_selection is not None:
             self._draw_loop_selection(painter, rect, colors)
         self._draw_audio_watermark(painter, rect, colors)
+        self._draw_initial_delay(painter, rect, colors)
         self._draw_reference_marker(painter, rect, colors)
         if self._needle_visible and self._view_start <= self._position <= self._view_end:
             self._draw_needle(painter, rect, colors)
         if self._footer_visible:
             self._draw_footer(painter, self.width(), self.height())
 
+    def _draw_envelopes(self, painter, rect, envelopes, color):
+        column_pen = QPen(color, 0)
+        column_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        tip_pen = QPen(color, 0)
+        tip_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+        for columns, tips in envelopes:
+            painter.setPen(column_pen)
+            painter.drawLines(columns)
+            painter.setPen(tip_pen)
+            painter.drawPoints(tips)
+
     def _draw_needle(self, painter: QPainter, rect: QRectF, colors: dict[str, str], *, dragging=None):
         x = self._x_at(self._position)
         # Caneta cosmética: um pixel físico também em telas com escala.
         painter.setPen(QPen(QColor(colors["cursor"]), 0))
         painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(colors["mark"]))
-        head = self._needle_head_rect()
-        painter.drawPolygon(QPolygonF([
-            head.topLeft(), head.topRight(), QPointF(x, head.bottom()),
-        ]))
+        self._draw_round_handle(painter, self._needle_head_rect().center())
         is_dragging = self._drag_mode == "seek" if dragging is None else dragging
         if is_dragging:
             self._draw_needle_time(painter, rect, x, colors)
+
+    def _draw_round_handle(self, painter, center):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#ff6666" if self.is_dark else "#a71e2b"))
+        painter.drawEllipse(center, self.HANDLE_RADIUS, self.HANDLE_RADIUS)
+        painter.restore()
 
     def _reference_label_rect(self) -> QRectF:
         marker = self._reference_marker
@@ -781,6 +1207,13 @@ class WaveformWidget(QWidget):
         painter.restore()
 
 
+    def _audio_watermark_appearance(self, colors):
+        """Compartilha a cor e a opacidade da identificação visual da faixa."""
+        if self._preview_highlight:
+            return QColor(colors["wave"]), 0.30
+        use_wave_color = self._original_watermark and (not self.is_dark or tema_cobalto_ativo())
+        return QColor(colors["wave"] if use_wave_color else colors["text"]), 0.30
+
     def _draw_audio_watermark(self, painter: QPainter, rect: QRectF,
                               colors: dict[str, str]) -> None:
         if not self._audio_watermark:
@@ -789,13 +1222,12 @@ class WaveformWidget(QWidget):
         painter.setClipRect(rect)
         font = self.font()
         font.setBold(True)
+        color, opacity = self._audio_watermark_appearance(colors)
+        painter.setOpacity(opacity)
+        painter.setPen(color)
         if self._preview_highlight:
-            painter.setOpacity(0.30)
-            painter.setPen(QColor(colors["wave"]))
             font = self._preview_watermark_font()
         else:
-            painter.setOpacity(0.25)
-            painter.setPen(QColor(colors["text"]))
             font.setPixelSize(18)
         painter.setFont(font)
         metrics = painter.fontMetrics()
@@ -809,6 +1241,30 @@ class WaveformWidget(QWidget):
         target = QRectF(left, top, width, height)
         painter.drawText(target, Qt.AlignmentFlag.AlignCenter, self._audio_watermark)
         painter.restore()
+
+    def _draw_initial_delay(self, painter: QPainter, rect: QRectF, colors: dict[str, str]) -> None:
+        if not self._initial_delay_text:
+            return
+        painter.save()
+        try:
+            painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+            painter.setOpacity(1.0)
+            painter.setPen(QColor(colors["wave"] if self._preview_highlight else colors["text"]))
+            font = self.font()
+            font.setBold(False)
+            font.setPointSize(8)
+            painter.setFont(font)
+            target = self._initial_delay_rect(painter, rect)
+            painter.drawText(target, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                             self._initial_delay_text)
+        finally:
+            painter.restore()
+
+    def _initial_delay_rect(self, painter, rect):
+        metrics = painter.fontMetrics()
+        width = min(metrics.horizontalAdvance(self._initial_delay_text), max(0., rect.width() - 12))
+        return QRectF(rect.left() + 6, max(rect.top(), rect.bottom() - metrics.height() - 4),
+                      width, metrics.height())
 
     def _draw_loop_selection(self, painter: QPainter, rect: QRectF, colors: dict[str, str]) -> None:
         start, end = self._loop_selection
@@ -863,10 +1319,7 @@ class WaveformWidget(QWidget):
                                                  max(0, int(right - detail_x)))
             painter.drawText(QPointF(detail_x, baseline), selection_detail)
             selection_right = detail_x + metrics.horizontalAdvance(selection_detail)
-        detail = _t("wave_scale",
-            seconds=f"{self._span():.3f}".rstrip("0").rstrip("."),
-            gain=f"{self._gain:.1f}",
-        )
+        detail = _t("wave_scale", seconds=f"{self._span():.3f}".rstrip("0").rstrip("."))
         detail_width = metrics.horizontalAdvance(detail)
         if right - selection_right > detail_width + 20:
             painter.setPen(QColor(colors["dim"]))
@@ -885,5 +1338,8 @@ class WaveformFooterWidget(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(self._waveform._palette()["background"]))
-        self._waveform._draw_footer(painter, self.width(), self.height())
+        try:
+            painter.fillRect(self.rect(), QColor(self._waveform._palette()["background"]))
+            self._waveform._draw_footer(painter, self.width(), self.height())
+        finally:
+            painter.end()

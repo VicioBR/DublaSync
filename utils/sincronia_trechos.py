@@ -17,9 +17,11 @@ from utils import ffmpeg_tools
 from utils.number_format import format_milliseconds
 from utils.core_logic import get_ffmpeg_audio_encoders
 from utils.audio_encoding import reencode_output, output_params
+from utils.audio_move import audio_move_filter
 from utils.segmented_texts import tr
 from utils.translations import get_idioma
 from utils.process_control import monitor_process, run_cancellable, run_streaming, terminate_process
+from utils.export_errors import export_disk_full
 
 SR = 8000                 # leitura do áudio
 SR_ENV = 400              # envoltória de volume (casa entre idiomas: música, efeitos, silêncios)
@@ -130,7 +132,7 @@ def ler_audio(caminho: str, idx: int, dur_esperada: float, progress_cb=None, can
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", caminho, "-map", f"0:a:{idx}",
            "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"]
     esperado = max(1.0, (dur_faixa if dur_faixa is not None else dur_esperada) * SR * 2)
-    partes, lido = [], 0
+    pcm, lido = bytearray(), 0
     # Um arquivo evita bloquear stdout quando o FFmpeg produz muito stderr.
     # Somente a parte final do diagnóstico entra na mensagem de erro.
     with tempfile.TemporaryFile() as erros:
@@ -142,7 +144,7 @@ def ler_audio(caminho: str, idx: int, dur_esperada: float, progress_cb=None, can
                     bloco = proc.stdout.read(1 << 20)
                     if not bloco:
                         break
-                    partes.append(bloco)
+                    pcm.extend(bloco)
                     lido += len(bloco)
                     if cancel_cb and cancel_cb():
                         raise InterruptedError()
@@ -161,7 +163,8 @@ def ler_audio(caminho: str, idx: int, dur_esperada: float, progress_cb=None, can
         raise RuntimeError(tr("trechos_erro_decodificacao").format(
             path=caminho, track=idx + 1, code=codigo,
             error=diagnostico or tr("trechos_erro_audio_vazio")))
-    audio = np.frombuffer(b"".join(partes), dtype=np.int16).astype(np.float32)
+    audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    del pcm
     # Mantém a proteção contra leitura interrompida, comparando a mesma faixa.
     if dur_faixa is not None and len(audio) < 0.97 * dur_faixa * SR:
         mensagem = tr("trechos_erro_leitura").format(
@@ -351,8 +354,10 @@ def _degraus(x: np.ndarray, penalidade: float, min_n: int) -> list:
                 custo[j], corte[j] = c, i
     limites, j = [], n
     while j > 0:
-        limites.append((corte[j], j))
-        j = corte[j]
+        # Os limites também contam as janelas na média ponderada do ajuste fino.
+        i = int(corte[j])
+        limites.append((i, j))
+        j = i
     return limites[::-1]
 
 
@@ -527,8 +532,8 @@ def ponto_fade(d: np.ndarray, ev: np.ndarray, centro: float, nivel: float, g: fl
 def planejar(ev: np.ndarray, ed: np.ndarray, d: np.ndarray, trechos: list,
              fv: tuple = None, fd: tuple = None, caps: list = None) -> list:
     """Edições na dublagem: [(tempo_dub, g)] -- g > 0 insere silêncio, g < 0 corta.
-    Quando o vídeo tem capítulos, o corte tenta primeiro a marca da troca de bloco, que é
-    onde a dublagem costuma ter sido cortada e onde o filme está em silêncio."""
+    A primeira estimativa usa apenas áudio; capítulos são avaliados na revisão
+    final da emenda. Os argumentos opcionais legados não ancoram mais o plano."""
     ops = []
     for tk, tk1 in zip(trechos, trechos[1:]):
         a, b = tk["nivel"], tk1["nivel"]
@@ -536,12 +541,7 @@ def planejar(ev: np.ndarray, ed: np.ndarray, d: np.ndarray, trechos: list,
         # Diagnóstico na régua do vídeo, antes de procurar a emenda quieta.
         tk1["quebra_detectada"] = troca
         g = b - a
-        marcado = (corte_no_capitulo(fv, fd, d, caps, troca, a, b, g)
-                   if caps and fv is not None and fd is not None else None)
-        if marcado:
-            x, tk["capitulo"] = marcado
-        else:
-            x = ponto_fade(d, ev, troca - a, a, g, duracao=max(0.0, -g))
+        x = ponto_fade(d, ev, troca - a, a, g, duracao=max(0.0, -g))
         if ops:
             # um corte por salto, sempre depois do anterior
             x = max(x, ops[-1][0] + max(0.0, -ops[-1][1]) + 0.05)
@@ -561,7 +561,7 @@ def _remontar(niveis: list, fronteiras: list) -> list:
 
 
 def plano_selecionado(trechos: list, ops: list, selecionados: set,
-                     dur_dub: float = None, cortes_ajustados: dict = None) -> tuple:
+                     dur_dub: float = None, cortes_ajustados: dict = None, *, inicio_ref=0.) -> tuple:
     """Recalcula os saltos marcados e usa os cortes locais conferidos, se houver.
 
     Um ponto ignorado deixa sua diferença pendente; o próximo ponto marcado
@@ -569,12 +569,14 @@ def plano_selecionado(trechos: list, ops: list, selecionados: set,
     (trechos_aplicados, ops_aplicadas, níveis_aplicados_por_trecho, saltos_por_ponto).
     """
     if len(trechos) != len(ops) + 1:
-        raise ValueError("Plano de quebras inconsistente.")
+        raise ValueError(tr("segmented_break_plan_inconsistent"))
     nivel = trechos[0]["nivel"]
     aplicados = [dict(trechos[0])]
     correcoes = []
     niveis = [nivel]
     saltos = {}
+    ultimo_corte = None
+    fim_quebra_inicial = None
     cortes_ajustados = cortes_ajustados or {}
     for i, (x_original, _) in enumerate(ops):
         if i in selecionados:
@@ -582,17 +584,40 @@ def plano_selecionado(trechos: list, ops: list, selecionados: set,
             novo_nivel = trechos[i + 1]["nivel"]
             salto = novo_nivel - nivel
             if abs(salto) >= 0.0005:
-                if (dur_dub is not None and
-                        (x < 0 or x > dur_dub or x + max(0.0, -salto) > dur_dub
-                         or (correcoes and x <= correcoes[-1][0]
-                             + max(0.0, -correcoes[-1][1]) + 0.05))):
+                tempo = x + nivel + inicio_ref
+                if dur_dub is not None and fim_quebra_inicial is not None and tempo < fim_quebra_inicial - 1e-9:
                     raise ValueError(tr("trechos_plano_invalido"))
+                if ultimo_corte is None and quebra_no_silencio_inicial(x, salto, trechos[i + 1]):
+                    if dur_dub is not None and (tempo < -1e-9 or x - min(0., salto) > 1e-9):
+                        raise ValueError(tr("trechos_plano_invalido"))
+                    fim_quebra_inicial = tempo + max(0., salto)
+                elif (dur_dub is not None and
+                        (x < 0 or x > dur_dub or x + max(0.0, -salto) > dur_dub
+                         or (ultimo_corte is not None and x <= ultimo_corte + 0.05))):
+                    raise ValueError(tr("trechos_plano_invalido"))
+                else:
+                    ultimo_corte = x + max(0., -salto)
                 correcoes.append((x, salto))
                 aplicados.append(dict(trechos[i + 1]))
                 saltos[i] = salto
                 nivel = novo_nivel
         niveis.append(nivel)
     return aplicados, correcoes, niveis, saltos
+
+
+def quebra_no_silencio_inicial(corte, salto, trecho):
+    """Reconhece uma quebra manual antes da primeira amostra da dublagem."""
+    return trecho.get("manual_break", False) and (corte < 0 or corte <= 1e-9 and salto > 0)
+
+
+def separar_quebras_iniciais(trechos, ops):
+    """Separa as quebras no silêncio, que o motor aplica pelo atraso inicial."""
+    count = 0
+    for (cut, jump), section in zip(ops, trechos[1:]):
+        if not quebra_no_silencio_inicial(cut, jump, section):
+            break
+        count += 1
+    return count
 
 
 def _juntar(trechos: list, niveis: list, fronteiras: list, k: int) -> None:
@@ -797,6 +822,12 @@ def _consenso(medidas: list, limiares: tuple):
     return float((vals[i] + vals[i + 1]) / 2) if d_ <= CONSENSO else None
 
 
+def limiares_de_nitidez(janelas):
+    """Cada régua tem sua própria escala de nitidez."""
+    values = [[window[r][1] for window in janelas if window[r] is not None] for r in range(3)]
+    return tuple(0.6 * float(np.median(column)) if column else np.inf for column in values)
+
+
 def _casa_fino(ev: np.ndarray, ed: np.ndarray, t0: float, t1: float, off: float) -> float:
     s0, s1 = int(round(t0 * FS_FINO)), int(round(t1 * FS_FINO))
     r0 = int(round((t0 - off) * FS_FINO))
@@ -864,11 +895,7 @@ def passada_fina(fv: tuple, fd: tuple, d: np.ndarray, trechos: list, ops: list,
         tentadas[k] += 1
         janelas.append((float(t) + JANELA_FINA / 2, k, _medidas(fv, fd, float(t), JANELA_FINA, trechos[k]["nivel"])))
     # cada régua tem sua escala de nitidez: medida fraca demais pra ela não vota
-    limiares = []
-    for r in range(3):
-        nits = [ms[r][1] for _, _, ms in janelas if ms[r] is not None]
-        limiares.append(0.6 * float(np.median(nits)) if nits else np.inf)
-    limiares = tuple(limiares)
+    limiares = limiares_de_nitidez([ms for _, _, ms in janelas])
     pts = []
     for tc, k, ms in janelas:
         c = _consenso(ms, limiares)
@@ -938,7 +965,7 @@ def passada_fina(fv: tuple, fd: tuple, d: np.ndarray, trechos: list, ops: list,
             detectada = trechos[k + 1].get("quebra_detectada")
             # mesmo instante do vídeo que a grossa escolheu (idêntico, se o nível de antes não mudou)
             x = ops[k][0] if a == trechos[k]["nivel"] else ops[k][0] + trechos[k]["nivel"] - a
-            if (sa["refinado"] or sb["refinado"]) and not trechos[k].get("capitulo"):
+            if sa["refinado"] or sb["refinado"]:
                 troca = _corte_fino(fv, fd, sa["ate"], sb["de"], a, b)
                 if abs(troca - fronteiras[k]) <= CORTE_PERTO:     # fina concorda que é ali: afina o ponto
                     detectada = troca
@@ -983,7 +1010,8 @@ def conferir_fino(fv: tuple, fd: tuple, trechos: list, ops: list, limiares: tupl
             tk.pop("conferir", None)
 
 
-def neutralizar_incertos(trechos: list, ops: list, dur: float, limite: float = SALTO_INCERTO) -> tuple:
+def neutralizar_incertos(trechos: list, ops: list, dur: float, limite: float = SALTO_INCERTO,
+                        *, recuperar=None) -> tuple:
     """Salto grande que a conferência não conseguiu confirmar não é aplicado sozinho: o
     trecho fica com o nível do anterior e o usuário decide no Conferir pelo olho. Um salto
     desses vem de medida presa no encaixe errado, e aplicá-lo apaga áudio bom.
@@ -995,6 +1023,12 @@ def neutralizar_incertos(trechos: list, ops: list, dur: float, limite: float = S
     while k < len(trechos):
         if (trechos[k].get("erro_ms") is None and "olho" not in trechos[k]
                 and abs(niveis[k] - niveis[k - 1]) > limite):
+            if recuperar is not None:
+                corte = recuperar(k, trechos, fronteiras)
+                if corte is not None:
+                    fronteiras[k - 1] = corte + niveis[k - 1]
+                    k += 1
+                    continue
             _juntar(trechos, niveis, fronteiras, k)
             n += 1
             continue
@@ -1004,7 +1038,7 @@ def neutralizar_incertos(trechos: list, ops: list, dur: float, limite: float = S
     return trechos, _remontar(niveis, fronteiras), n
 
 
-def _fades_visuais_perto(video: str, centro: float, dur_video: float) -> list:
+def _fades_visuais_perto(video: str, centro: float, dur_video: float, cancel_cb=None) -> list:
     """Intervalos pretos em no máximo seis segundos de vídeo, no tempo do arquivo."""
     inicio = max(0.0, centro - 3.0)
     fim = min(dur_video, centro + 3.0)
@@ -1017,8 +1051,10 @@ def _fades_visuais_perto(video: str, centro: float, dur_video: float) -> list:
            "-an", "-f", "null", "-"]
     try:
         out = run_cancellable(cmd, capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", timeout=20,
+                             errors="replace", timeout=20, cancel_check=cancel_cb,
                              creationflags=ffmpeg_tools._creationflags())
+    except InterruptedError:
+        raise
     except (OSError, subprocess.TimeoutExpired):
         return []
     if out.returncode != 0:
@@ -1215,10 +1251,15 @@ def _ler_pedaco(arq: str, idx: int, t0: float, dur: float) -> np.ndarray:
     """Pedaço de uma faixa em mono 8 kHz, no tempo do arquivo."""
     if dur <= 0:
         return np.zeros(0, np.float32)
-    cmd = ["ffmpeg", "-v", "error", "-ss", f"{max(0.0, t0):.6f}", "-i", arq, "-map", f"0:a:{idx}",
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-ss", f"{max(0.0, t0):.6f}", "-i", arq, "-map", f"0:a:{idx}",
            "-t", f"{dur:.6f}", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"]
-    out = run_cancellable(cmd, capture_output=True, creationflags=ffmpeg_tools._creationflags()).stdout
-    return np.frombuffer(out, np.int16).astype(np.float32)
+    result = run_cancellable(cmd, capture_output=True, creationflags=ffmpeg_tools._creationflags())
+    if result.returncode:
+        detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[-400:]
+        raise RuntimeError(tr("segment_audio_read_failed").format(path=arq, detail=detail or result.returncode))
+    if not result.stdout or len(result.stdout) % 2:
+        raise RuntimeError(tr("segment_audio_no_samples").format(path=arq))
+    return np.frombuffer(result.stdout, np.int16).astype(np.float32)
 
 
 def _rms(x: np.ndarray) -> float:
@@ -1245,7 +1286,9 @@ def replanejar_selecao_local(video: str, v_idx: int, inicio_ref: float,
         novo_nivel = trechos[i + 1]["nivel"]
         salto = novo_nivel - nivel
         esperado = original + trechos[i]["nivel"] - nivel
-        if abs(esperado - original) >= 0.05 and abs(salto) >= 0.0005:
+        if quebra_no_silencio_inicial(esperado, salto, trechos[i + 1]):
+            cortes[i] = esperado
+        elif abs(esperado - original) >= 0.05 and abs(salto) >= 0.0005:
             raio = 1.5
             corte_dur = max(0.0, -salto)
             minimo = max(0.0, esperado - raio)
@@ -1288,7 +1331,7 @@ def replanejar_selecao_local(video: str, v_idx: int, inicio_ref: float,
                 raise ValueError(tr("trechos_replano_sem_corte"))
             cortes[i] = float(min(seguros)[1])
         nivel = novo_nivel
-    plano_selecionado(trechos, ops, selecionados, dur_dub, cortes)
+    plano_selecionado(trechos, ops, selecionados, dur_dub, cortes, inicio_ref=inicio_ref)
     return cortes
 
 
@@ -1372,29 +1415,27 @@ def gerar_preenchimentos(video: str, v_idx: int, inicio_ref: float, dub: str, d_
         if modo == "silencio":
             continue
         arq = os.path.join(pasta, f"emenda{i}.wav")
-        comum = ["-ac", str(canais or 2), "-ar", str(sr or 48000), "-c:a", "pcm_s16le", arq]
-        if escolha == "loop" and trechos[i + 1].get("manual_loop_right"):
-            # Somente o Loop confirmado manualmente usa o áudio após a agulha.
-            # Auto mantém a escolha de ambiente e os fades do motor existente.
+        taxa = int(sr or 48000)
+        total_amostras = round(g * taxa)
+        comum = ["-ac", str(canais or 2), "-ar", str(taxa), "-c:a", "pcm_s16le", arq]
+        if escolha == "loop":
+            # O Loop explícito repete o áudio da dublagem a partir do corte.
             dur = min(g, LOOP_MAX, max(0.0, dur_dub - x) if dur_dub is not None else 0.0)
             if dur < 0.015:
                 raise ValueError(tr("hybrid_loop_source_short"))
-            amostras = int(round(dur * (int(sr) if sr else 48000)))
-            _ffmpeg(["-ss", f"{x + inicio_dub:.9f}", "-i", dub,
-                     "-map", f"0:a:{d_idx}", "-t", f"{g:.9f}",
-                     "-af", f"aresample={int(sr) if sr else 48000},asetpts=N/SR/TB,"
-                            f"aloop=loop=-1:size={amostras},atrim=end={g:.9f},asetpts=N/SR/TB"] + comum)
-            saida[i] = arq
-            continue
-        dur = float(np.clip(g, LOOP_MIN, LOOP_MAX))
-        perto = _ler_pedaco(dub, d_idx, x - LOOP_JANELA + inicio_dub, 2 * LOOP_JANELA)
-        inicio = _ambiente(perto, dur)
-        amostras = int(round(dur * (int(sr) if sr else 48000)))
-        _ffmpeg(["-ss", f"{max(0.0, x - LOOP_JANELA + inicio + inicio_dub):.6f}", "-i", dub,
-                 "-map", f"0:a:{d_idx}", "-t", f"{dur:.6f}",
-                 "-af", f"aresample={int(sr) if sr else 48000},asetpts=N/SR/TB,"
-                        f"aloop=loop=-1:size={amostras},atrim=end={g:.6f},"
-                        f"asetpts=N/SR/TB,{_fades(g)}"] + comum)
+            inicio = x + inicio_dub
+            fades = ""
+        else:
+            dur = float(np.clip(g, LOOP_MIN, LOOP_MAX))
+            perto = _ler_pedaco(dub, d_idx, x - LOOP_JANELA + inicio_dub, 2 * LOOP_JANELA)
+            inicio = max(0.0, x - LOOP_JANELA + _ambiente(perto, dur) + inicio_dub)
+            fades = f",{_fades(g)}"
+        amostras = round(dur * taxa)
+        # O limite do trecho fonte vem antes do loop. A saída ocupa toda a emenda.
+        _ffmpeg(["-ss", f"{inicio:.9f}", "-i", dub, "-map", f"0:a:{d_idx}",
+                 "-af", f"aresample={taxa},atrim=end_sample={amostras},asetpts=N/SR/TB,"
+                        f"aloop=loop=-1:size={amostras},apad=whole_len={total_amostras},"
+                        f"atrim=end_sample={total_amostras},asetpts=N/SR/TB{fades}"] + comum)
         saida[i] = arq
     return saida
 
@@ -1437,7 +1478,8 @@ def filtro_ffmpeg(ops: list, idx: int, preench: list = None) -> str:
             grafo.append(f"[{entradas[p[2]]}:a]asetpts=PTS-STARTPTS[p{i}]")
         else:
             # silêncio com o mesmo formato de canais da dublagem
-            grafo.append(f"[s{i}]atrim=start=0:duration={p[1]:.6f},volume=0,asetpts=PTS-STARTPTS[p{i}]")
+            grafo.append(f"[s{i}]volume=0,apad=whole_dur={p[1]:.6f},"
+                         f"atrim=duration={p[1]:.6f},asetpts=PTS-STARTPTS[p{i}]")
     grafo.append("".join(f"[p{i}]" for i in range(len(pecas))) + f"concat=n={len(pecas)}:v=0:a=1[saida]")
     return ";".join(grafo)
 
@@ -1449,11 +1491,20 @@ def parametros_saida(stream: dict) -> tuple:
 
 
 def montar(origem: str, idx: int, ops: list, saida: str, enc: str, encoder_opts: list, audio_params: list,
-           dur_esperada: float, progress_cb=None, cancel_cb=None, preench: list = None) -> None:
+           dur_esperada: float, progress_cb=None, cancel_cb=None, preench: list = None, *,
+           move_plan=None) -> None:
     cmd = ["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-i", origem]
-    for arq in entradas_preench(ops, preench):
+    inputs = entradas_preench(ops, preench)
+    for arq in inputs:
         cmd += ["-i", arq]
-    cmd += ["-filter_complex", filtro_ffmpeg(ops, idx, preench), "-map", "[saida]", "-c:a", enc]
+    if move_plan is None:
+        graph, label = filtro_ffmpeg(ops, idx, preench), "[saida]"
+    else:
+        pieces, rate = move_plan
+        fill_indexes = {path: index for index, path in enumerate(inputs, 1)}
+        fills = {index: fill_indexes[path] for index, path in enumerate(preench or ()) if path}
+        graph, label = audio_move_filter(pieces, idx, fills, rate), "[out]"
+    cmd += ["-filter_complex", graph, "-map", label, "-c:a", enc]
     cmd += encoder_opts + audio_params
     cmd.append(saida)
     erro = []
@@ -1468,12 +1519,16 @@ def montar(origem: str, idx: int, ops: list, saida: str, enc: str, encoder_opts:
 
     proc = run_streaming(cmd, on_line, cancel_check=cancel_cb)
     if proc.returncode != 0:
+        disk_full = export_disk_full(path=saida, temporary=True, process=proc, ffmpeg=True)
+        if disk_full is not None:
+            raise disk_full
         raise RuntimeError("\n".join(erro).strip()[-400:] or f"ffmpeg saiu com código {proc.returncode}")
 
 
 # ---------------- relatório final ----------------
+LIP_ADJUSTMENT_THRESHOLD_MS = 100
 _CLASSES_LIP = ((20, "trechos_lip_perfeita"), (40, "trechos_lip_excelente"), (60, "trechos_lip_boa"),
-                (100, "trechos_lip_evidente"))
+                (LIP_ADJUSTMENT_THRESHOLD_MS, "trechos_lip_evidente"))
 
 
 def _classe_lip(ms) -> str:
@@ -1579,6 +1634,8 @@ def resultado(trechos: list, ops: list, dur: float, selecionados: set = None,
                 else:
                     conf_cel = tr("trechos_emenda_revisar")
                 emendas_revisar.append(_tempo(limites[i]))
+        if i > 0 and i - 1 not in selecionados and "nivel_sugerido" in tk:
+            conf_cel = tr("trechos_emenda_revisar")
         detectada = tk.get("quebra_detectada") if i > 0 else None
         quebra = f"~{_tempo(detectada + tk.get('inicio_ref', 0.0))}" if detectada is not None else "-"
         deslocamento = "-"

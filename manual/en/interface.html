@@ -1,0 +1,34 @@
+<h1>Review interface</h1>
+<p>Temporal and Segmented Analysis reviews put the player, waveforms, checkpoints and chart in one workspace. The table and chart contents depend on the engine.</p>
+<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="topic-index">
+<p><b>On this page</b></p>
+<p><a href="#interface.layout">Review panels and controls</a></p>
+<p><a href="#interface.window">Resize the window and panels</a></p>
+</td></tr></table>
+<h2><a name="interface.layout"></a>Review panels and controls</h2>
+<p><img src="help-image:review-footer" width="870" alt="Review footer with project, history and output actions"></p>
+<p class="figure-caption">The footer holds the review actions. Click an illustration to open it at full size.</p>
+<p><img src="help-image:waveforms" width="870" alt="Player and both waveforms in the review window"></p>
+<p class="figure-caption">The player controls sit above both tracks in review.</p>
+
+<ol>
+  <li><b>Player.</b> The image is at the top. The timeline and controls let you play, seek and select the audio to listen to. The meters show the audio level. With an audio-only reference, use the timeline, transport and waveforms.</li>
+  <li><b>Waveforms.</b> The upper track shows <b>Original audio</b> and the lower track shows <b>Adjusted dub</b>. Compare against the reference and edit on the lower track. Toggle <b>Waveform</b> to show or hide the panel. Volume is next to the waveforms.</li>
+  <li><b>Review controls.</b> <b>CheckPoints</b> shows the number of points and expands or collapses the table. The same row contains <b>Synchronization graph</b>, <b>Insert break</b> and <b>Move audio</b>. Availability depends on the review and selection.</li>
+  <li><b>Table.</b> Each row is a checkpoint. <b>Reference video</b> gives its guide position. <b>Dubbing cut</b> gives the position in the dubbed track. <b>Correction</b> shows the time added or removed.</li>
+  <li><b>Chart.</b> Toggle <b>Synchronization graph</b> to show or hide the measurements. Locate a region there before verifying it in the player.</li>
+  <li><b>Footer.</b> Use <b>Save Project</b>, <b>Layout</b>, restore actions, Undo, Redo, <b>Close</b> and <b>Synchronize</b>. The <b>Restore</b> menu contains current and all checkpoint actions and the selection commands. In Segmented Analysis, <b>Restore correction</b> handles its dedicated restoration.</li>
+</ol>
+<p>In Temporal, the table's <b>Loop</b> fills a positive correction. In Segmented, look for <b>Section</b>, <b>Detected break</b>, <b>Offset</b> and <b>Fill</b>. The player Loop repeats playback.</p>
+<p>Both reviews open with the compact layout. Use the scrollbars to reach the panels and footer. Some actions are unavailable until processing finishes or is cancelled.</p>
+<h2><a name="interface.window"></a>Resize the window and panels</h2>
+<ul>
+  <li><b>Move and resize.</b> Drag the title bar to reposition the review. Drag the edges to resize it. Analysis windows open centered on the main window's monitor.</li>
+  <li><b>Minimize or maximize.</b> Use the title bar buttons. Restore the same window to resume the review.</li>
+  <li><b>Fullscreen.</b> Use the player control to expand the analysis. Use <b>Exit fullscreen</b> to return to the previous normal or maximized state.</li>
+  <li><b>Collapse or expand video.</b> Move the handle below the image up to collapse video and meters. The timeline and controls stay available. Drag the handle down to expand the image.</li>
+  <li><b>Resize waveforms.</b> Use the dividers above, below or between tracks. The <b>Waveform</b> box collapses the entire panel.</li>
+</ul>
+<p>To resume your work later, choose <b>Save Project</b> and <b>Export</b>. Choose <b>Import</b> to open a saved project.</p>
+<p><a href="help:player">Read about the video player</a></p>
+<p><a href="help:waveforms">Read about the waveforms</a></p>

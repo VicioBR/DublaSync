@@ -17,9 +17,13 @@ class FittingTableColumns(QObject):
         self._fitting = False
         self._manual_columns = set()
         self._fixed_columns = {0}
+        self._matching_widths = {}
         self._settings_key = None
         self._saved_widths = {}
         self._content_widths = {}
+        self._extra_width_hints = {}
+        self._growing_widths = {}
+        self._active_growing_columns = set()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.fit)
@@ -52,16 +56,17 @@ class FittingTableColumns(QObject):
         self.configure()
         self._queue_fit()
 
-    def configure(self, *, fixed_columns=(0,), settings_key=None):
+    def configure(self, *, fixed_columns=(0,), settings_key=None, matching_widths=None):
         """Finaliza os índices visuais sem alterar os índices usados pelo cálculo."""
         self._content_widths.clear()
         self._fixed_columns = set(fixed_columns)
+        self._matching_widths = dict(matching_widths or {})
         self._settings_key = settings_key
         saved = QSettings("Vicio", "DublaSync").value(settings_key, {}) if settings_key else {}
         self._saved_widths = saved if isinstance(saved, dict) else {}
         header = self.table.horizontalHeader()
         self._manual_columns = {
-            c for c in range(header.count()) if c not in self._fixed_columns
+            c for c in range(header.count()) if c not in self._fixed_columns and c not in self._growing_widths
             and isinstance(self._saved_widths.get(str(c)), int)
             and header.minimumSectionSize() <= self._saved_widths[str(c)] <= header.maximumSectionSize()
         }
@@ -74,28 +79,94 @@ class FittingTableColumns(QObject):
     def _save_widths(self):
         if self._settings_key:
             header = self.table.horizontalHeader()
+            # Uma seção oculta tem sectionSize == 0, não uma largura escolhida.
             widths = {str(c): header.sectionSize(c) for c in range(header.count())
-                      if c not in self._fixed_columns}
+                      if c not in self._fixed_columns and c not in self._growing_widths
+                      and not header.isSectionHidden(c)}
+            for c in self._manual_columns:
+                if c < header.count() and c not in self._fixed_columns and header.isSectionHidden(c):
+                    width = self._saved_widths.get(str(c))
+                    if isinstance(width, int) and header.minimumSectionSize() <= width <= header.maximumSectionSize():
+                        widths[str(c)] = width
             QSettings("Vicio", "DublaSync").setValue(self._settings_key, widths)
+
+    def set_column_visible(self, column, visible):
+        """Alterna a visibilidade sem interpretar o resize do Qt como edição de largura."""
+        header = self.table.horizontalHeader()
+        if header.isSectionHidden(column) == (not visible):
+            return
+        fitting = self._fitting
+        self._fitting = True
+        try:
+            self.table.setColumnHidden(column, not visible)
+        finally:
+            self._fitting = fitting
+        if visible:
+            self._queue_fit()
+        self.columnsFitted.emit()
 
     def _section_resized(self, column, old_size, new_size):
         if self._fitting:
             return
-        if column not in self._fixed_columns:
+        growing = column in self._growing_widths
+        if column not in self._fixed_columns and not growing:
             self._manual_columns.add(column)
             self._saved_widths[str(column)] = new_size
         if self.table.isVisible():
-            self._save_widths()
+            if not growing:
+                self._save_widths()
             self._scroll_activity.reveal()
         self.columnsFitted.emit()
 
     def _scroll_range_changed(self, *args):
         self.columnsFitted.emit()
 
+    def set_extra_width_hint(self, column, width_hint):
+        """Inclui a largura de widgets não medidos pelo Qt."""
+        self._extra_width_hints[column] = width_hint
+        self._invalidate_content_widths()
+
+    def set_growing_width_hint(self, column, width_hint):
+        """Começa pelo cabeçalho e conserva somente na sessão a largura da coluna."""
+        self._growing_widths[column] = None
+        self.set_extra_width_hint(column, width_hint)
+
+    def enable_growing_width(self, column):
+        """Uma nova execução reavalia o espaço mesmo se o rótulo se repetir."""
+        self._active_growing_columns.add(column)
+        self._growing_widths[column] = 0
+
+    def _growing_column_width(self, column, header, previous):
+        content = self._extra_width_hints[column]() if column in self._active_growing_columns else 0
+        needed = max(header.minimumSectionSize(), header.sectionSizeHint(column), content)
+        needed = min(header.maximumSectionSize(), needed)
+        last_needed = self._growing_widths[column]
+        if last_needed is None:
+            if self.table.isVisible():
+                self._growing_widths[column] = needed
+            return needed
+        self._growing_widths[column] = needed
+        # Um ajuste manual é mantido até surgir uma nova necessidade de expansão.
+        return max(previous, needed) if needed > last_needed else previous
+
+    def _column_content_width(self, column):
+        header = self.table.horizontalHeader()
+        width = max(header.minimumSectionSize(), header.sectionSizeHint(column),
+                    self.table.sizeHintForColumn(column))
+        extra_hint = self._extra_width_hints.get(column)
+        if extra_hint is not None:
+            width = max(width, extra_hint())
+        return min(width, header.maximumSectionSize())
+
     def _resize_column(self, column):
         if column not in self._fixed_columns:
-            self._manual_columns.add(column)
-            self.table.resizeColumnToContents(column)
+            if column not in self._growing_widths:
+                self._manual_columns.add(column)
+            if column in self._extra_width_hints:
+                # Meça novamente: o texto dos widgets pode mudar sem alterar o modelo.
+                self.table.setColumnWidth(column, self._column_content_width(column))
+            else:
+                self.table.resizeColumnToContents(column)
 
     def resize_to_contents(self):
         header = self.table.horizontalHeader()
@@ -111,7 +182,7 @@ class FittingTableColumns(QObject):
         action.triggered.connect(self.resize_to_contents)
         menu.exec(header.mapToGlobal(position))
 
-    def _queue_fit(self, *args):
+    def _queue_fit(self):
         if not self._fitting:
             self._timer.start(0)
 
@@ -134,14 +205,18 @@ class FittingTableColumns(QObject):
         self._fitting = True
         try:
             minimum = header.minimumSectionSize()
+            widths = {}
             for c in columns:
+                if c in self._growing_widths:
+                    widths[c] = self._growing_column_width(c, header, previous[c])
+                    continue
                 if c not in self._content_widths:
-                    self._content_widths[c] = max(
-                        minimum, header.sectionSizeHint(c), self.table.sizeHintForColumn(c))
-            widths = {c: max(minimum, self._content_widths[c]) for c in columns}
-            for c in columns:
-                if c in self._manual_columns:
-                    widths[c] = self._saved_widths.get(str(c), previous[c])
+                    self._content_widths[c] = self._column_content_width(c)
+                widths[c] = (self._saved_widths.get(str(c), previous[c]) if c in self._manual_columns
+                             else max(minimum, self._content_widths[c]))
+            for column, reference in self._matching_widths.items():
+                if column in widths and reference in widths:
+                    widths[column] = widths[reference]
             # Notifica o layout uma vez, depois de ajustar todas as colunas.
             with QSignalBlocker(header):
                 for c in columns:

@@ -5,12 +5,21 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 APP_NAME = "DublaSync"
 APP_ID = "com.vicio.dublasync"
 DESKTOP_FILE_NAME = f"{APP_ID}.desktop"
+
+
+def analysis_window_title(label: str, reference_path=None) -> str:
+    """Identifica a mídia de referência sem mostrar o caminho ou a extensão."""
+    if not reference_path:
+        return label
+    path = str(reference_path)
+    name = (PureWindowsPath(path) if "\\" in path else Path(path)).stem
+    return f"{label} - {APP_NAME} | {name}" if name else label
 
 
 def configure_application_identity(app) -> None:

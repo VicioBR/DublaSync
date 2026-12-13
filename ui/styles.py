@@ -4,13 +4,22 @@ Fornece estilos visuais de botões, abas e elementos interativos com
 efeitos de hover destacados para os temas Escuro, Claro e Cobalto.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QProgressBar
+from PySide6.QtWidgets import QApplication, QProgressBar
 
 
 PROGRESS_BAR_HEIGHT = 15
 PROGRESS_BAR_FONT_SIZE = 10
+BUTTON_PRESS_OFFSET = 1
+
+
+def audio_move_color(is_dark: bool) -> str:
+    """Laranja compartilhado pelos picos deslocados e seus valores na tabela."""
+    return "#F97316" if is_dark else "#C2410C"
 
 
 def configurar_barra_progresso(progress_bar: QProgressBar) -> None:
@@ -91,9 +100,44 @@ ACTION_PALETTES = {
 }
 
 
-def tema_cobalto_ativo() -> bool:
+_theme_in_progress = ContextVar("theme_in_progress", default=None)
+
+
+@contextmanager
+def theme_update_scope(theme_name: str):
+    """Seleciona temporariamente uma paleta, sem alterar o tema ativo do processo."""
+    token = _theme_in_progress.set(theme_name)
+    try:
+        yield
+    finally:
+        _theme_in_progress.reset(token)
+
+
+def definir_tema_ativo(theme_name: str) -> None:
+    """Registra o tema aplicado apenas na QApplication deste processo."""
+    app = QApplication.instance()
+    if app is not None:
+        app.setProperty("_dublasync_active_theme", theme_name)
+
+
+def tema_ativo() -> str:
+    """Resolve a paleta em construção ou o tema ativo, não a preferência externa."""
+    tema = _theme_in_progress.get()
+    if tema is not None:
+        return tema
+    app = QApplication.instance()
+    if app is not None:
+        tema = app.property("_dublasync_active_theme")
+        if tema is not None:
+            return tema
+    # Antes da primeira aplicação (ou em widgets isolados), usa a preferência.
+    # Após aplicar um tema, nenhuma repintura consulta a configuração compartilhada.
     tema = QSettings("Vicio", "DublaSync").value("tema", "escuro")
-    return str(tema).strip().lower() == "cobalto"
+    return str(tema).strip().lower()
+
+
+def tema_cobalto_ativo() -> bool:
+    return tema_ativo() == "cobalto"
 
 
 def obter_paleta_linha_comando(is_dark: bool) -> tuple[str, str, str]:
@@ -184,7 +228,22 @@ def _action_palette(action: str, is_dark: bool):
     return colors[action], colors["sync_audio_disabled" if action == "sync_audio" else "disabled"]
 
 
-def obter_estilo_botoes_global(is_dark: bool) -> str:
+def obter_cores_icone_acao(action: str, is_dark: bool) -> tuple[str, str]:
+    """Reutiliza exatamente a paleta dos textos dos botões principais."""
+    normal, disabled = _action_palette(action, is_dark)
+    return normal[-1], disabled[1]
+
+
+def obter_estilo_pressao_botao(*seletores: str, padding_vertical: int = 0) -> str:
+    """Desloca o conteúdo sem alterar a altura disponível nem o contorno."""
+    pressionados = ", ".join(f"{seletor}:pressed" for seletor in seletores)
+    return (
+        f"{pressionados} {{padding-top:{padding_vertical + BUTTON_PRESS_OFFSET}px; "
+        f"padding-bottom:{padding_vertical - BUTTON_PRESS_OFFSET}px;}}"
+    )
+
+
+def obter_estilo_botoes_global(is_dark: bool, *, padding_vertical: int = 6) -> str:
     if is_dark and tema_cobalto_ativo():
         btn_bg, btn_text, btn_border = "#182233", "#9aa8ba", "#334155"
         hover_bg, hover_border, hover_text = "#122d2c", "#22c55e", "#ffffff"
@@ -213,17 +272,21 @@ def obter_estilo_botoes_global(is_dark: bool) -> str:
             color: {btn_text};
             border: 1px solid {btn_border};
             border-radius: 5px;
-            padding: 6px 14px;
+            padding: {padding_vertical}px 14px;
             font-size: 13px;
         }}
         QPushButton:hover,
-        QPushButton#previewLoop:checked:enabled {{
+        QPushButton#previewLoop:checked:enabled,
+        QPushButton#previewMoveAudio:checked:enabled,
+        QPushButton#previewPauseMagnet:checked:enabled {{
             background-color: {hover_bg};
             border: 1px solid {hover_border};
             color: {hover_text};
         }}
         QPushButton:pressed,
-        QPushButton#previewLoop:checked:enabled:pressed {{
+        QPushButton#previewLoop:checked:enabled:pressed,
+        QPushButton#previewMoveAudio:checked:enabled:pressed,
+        QPushButton#previewPauseMagnet:checked:enabled:pressed {{
             background-color: {pressed_bg};
             border: 1px solid {pressed_border};
             color: {hover_text};
@@ -251,6 +314,8 @@ def obter_estilo_botoes_global(is_dark: bool) -> str:
             border: none;
             color: {link_pressed};
         }}
+        {obter_estilo_pressao_botao("QPushButton", padding_vertical=padding_vertical)}
+        {obter_estilo_pressao_botao("QPushButton#btnCli", padding_vertical=1)}
     """
 
 

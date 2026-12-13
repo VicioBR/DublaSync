@@ -9,6 +9,7 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
+from utils.crash_journal import diagnostic_command, record_event
 
 
 _cancellation_check = ContextVar("dublasync_process_cancellation", default=None)
@@ -58,6 +59,7 @@ def monitor_process(process, cancel_check=None):
         watcher.join(timeout=0.1)
 
 
+@diagnostic_command
 def run_cancellable(args, *, cancel_check=None, timeout=None, check=False,
                     capture_output=False, input=None, on_started=None, **kwargs):
     """Equivalente a subprocess.run, com cancelamento durante communicate."""
@@ -76,6 +78,7 @@ def run_cancellable(args, *, cancel_check=None, timeout=None, check=False,
             raise ValueError("input não pode ser combinado com stdin.")
         kwargs["stdin"] = subprocess.PIPE
     process = subprocess.Popen(args, **kwargs)
+    record_event("process.started", pid=process.pid, command=args)
     started = time.monotonic()
     try:
         if on_started is not None:
@@ -105,6 +108,7 @@ def run_cancellable(args, *, cancel_check=None, timeout=None, check=False,
                 pipe.close()
 
 
+@diagnostic_command
 def run_streaming(args, on_line, *, cancel_check=None, on_started=None,
                   tail_lines=200, creationflags=None):
     """Executa um processo textual, notificando progresso sem bloquear o cancelamento.
@@ -121,6 +125,7 @@ def run_streaming(args, on_line, *, cancel_check=None, on_started=None,
         creationflags=process_creationflags() if creationflags is None else creationflags,
     )
     tail = deque(maxlen=tail_lines)
+    record_event("process.started", pid=process.pid, command=args)
     try:
         if on_started is not None:
             on_started(process)
@@ -145,6 +150,7 @@ def terminate_process(process: subprocess.Popen | None, timeout: float = 2.0) ->
 
     if process is None or process.poll() is not None:
         return
+    record_event("process.terminate", pid=process.pid, timeout=timeout)
     try:
         process.terminate()
         process.wait(timeout=timeout)

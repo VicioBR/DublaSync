@@ -2,7 +2,6 @@
 
 import os
 
-from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -12,7 +11,7 @@ from PySide6.QtWidgets import (
 from utils.audio_sync_texts import _as_tr
 from utils.number_format import format_milliseconds, parse_localized_number
 from utils.translations import tr
-from ui.styles import tema_cobalto_ativo
+from ui.styles import tema_ativo, tema_cobalto_ativo
 
 
 class AudioSyncOffsetDialog(QDialog):
@@ -21,12 +20,13 @@ class AudioSyncOffsetDialog(QDialog):
         self.setWindowTitle(_as_tr("titulo", "Sincronizar Áudio"))
         self.setMinimumWidth(360)
         self._valor = None
+        self.speed_only_requested = False
 
         is_dark = True
         if parent and hasattr(parent, 'result_label') and hasattr(parent.result_label, 'is_dark'):
             is_dark = parent.result_label.is_dark
         else:
-            is_dark = QSettings("Vicio", "DublaSync").value("tema", "escuro") != "claro"
+            is_dark = tema_ativo() != "claro"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 14)
@@ -98,6 +98,11 @@ class AudioSyncOffsetDialog(QDialog):
         btn_ok.setFocus()
         btn_cancel.clicked.connect(self.reject)
         btn_ok.clicked.connect(self.accept)
+        if not has_analysis:
+            btn_speed = QPushButton(_as_tr("btn_ajustar_fps", "Ajustar FPS"))
+            btn_speed.setObjectName("btnAjustarFps")
+            btn_speed.clicked.connect(self._request_speed_only)
+            btn_layout.addWidget(btn_speed)
         btn_layout.addStretch()
         btn_layout.addWidget(btn_cancel)
         btn_layout.addWidget(btn_ok)
@@ -120,6 +125,10 @@ class AudioSyncOffsetDialog(QDialog):
         if texto.startswith("+"):
             texto = texto[1:]
         return parse_localized_number(texto)
+
+    def _request_speed_only(self):
+        self.speed_only_requested = True
+        self.reject()
 
     def get_offset_ms(self) -> float:
         if self._valor is None:
