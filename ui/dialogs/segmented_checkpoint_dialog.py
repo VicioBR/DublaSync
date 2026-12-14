@@ -4,7 +4,6 @@ import html
 import math
 
 from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -820,12 +819,11 @@ class SegmentedCheckpointDialog(UnifiedTemporalPointDialog):
             value = self._values()[0][row]
             changed = value is None or abs(value - opening) >= 0.0005
         else:
-            original = format_time(self._plan.detected_times[row])[:12]
-            value = self._video_refined_times.get(row, _parse_time_text(item.text()))
-            changed = value is None or abs(value - self._plan.detected_times[row]) >= 0.0005
+            opening = self._plan.detected_times[row]
+            original = format_time(opening)[:12]
+            changed = self._reference_time_changed(item, opening)
         with QSignalBlocker(self.table):
-            item.setForeground(QColor("#f1c40f" if self._is_dark else "#005999")
-                               if changed else self._default_fg)
+            self._set_checkpoint_value_color(item, changed)
             tooltip = tr("segmentada_checkpoints_original").format(v=original)
             if item.column() == 3:
                 tooltip += "\n" + tr("segmentada_dica_defasagem")

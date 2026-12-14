@@ -5,7 +5,7 @@ import re
 
 from shiboken6 import isValid
 from PySide6.QtCore import QEvent, QLocale, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QPalette
+from PySide6.QtGui import QColor, QCursor, QPalette
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QHBoxLayout,
     QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QLabel, QMenu, QMessageBox, QPushButton,
@@ -14,10 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.dialogs.analysis_message import analysis_message_box
-from ui.styles import (
-    obter_estilo_botoes_global,
-    obter_paleta_destaque_correcao,
-)
+from ui.styles import obter_estilo_botoes_global
 from ui.widgets.activity_scroll_area import ActivityScrollArea
 from ui.widgets.responsive_button_layout import ResponsiveButtonLayout
 from ui.widgets.window_layout import (
@@ -1238,39 +1235,33 @@ class TemporalPointSelectionDialog(ReviewActionsMixin, QDialog):
                 hint=preview_text("jump_edit_tip") if self._allow_manual_jump else
                      preview_text("correction_column_tip"))
             return
-        original_text = (
-            f"{format_time(self._original_video_times[row])[:12]}"
-            if item.column() == 2 else f"{format_milliseconds(self._original_jumps[row] * 1000, always_sign=True)} ms"
-        )
-        modified_color = QColor("#005999" if item.column() == 2 and not self._is_dark else "#f1c40f")
-        if item.column() == 2 and row in self._video_refined_cuts:
-            item.setForeground(modified_color)
+        opening = self._original_video_times[row]
+        changed = self._reference_time_changed(item, opening)
+        self._set_checkpoint_value_color(item, changed)
+        if changed and row in self._video_refined_times:
             item.setToolTip(preview_text("manual_tooltip", time=format_time(self._video_refined_times[row])))
-        elif item.text().strip() != original_text:
-            item.setForeground(modified_color)
-            tooltip = (
-                _tr_temporal("temporal_sel_tooltip_detectado", "Detectado pela análise: {v}")
-                if item.column() == 2 else preview_text("jump_detected_tip", v="{v}")
-            )
-            item.setToolTip(tooltip.format(v=original_text))
+        elif changed:
+            tooltip = _tr_temporal("temporal_sel_tooltip_detectado", "Detectado pela análise: {v}")
+            item.setToolTip(tooltip.format(v=format_time(opening)[:12]))
         else:
-            if self._default_fg is not None:
-                item.setForeground(self._default_fg)
-            if item.column() == 2:
-                item.setToolTip("")
-            elif self._allow_manual_jump:
-                item.setToolTip(preview_text("jump_edit_tip"))
+            item.setToolTip("")
+
+    def _reference_time_changed(self, item, opening):
+        value = self._video_refined_times.get(item.row(), _parse_time_text(item.text()))
+        return value is None or abs(value - opening) >= 0.0005
+
+    def _set_checkpoint_value_color(self, item, changed):
+        color = QColor("#f1c40f" if self._is_dark else "#005999")
+        item.setForeground(color if changed else self._default_fg)
 
     def _opening_jump(self, row):
         return self._original_jumps[row]
 
     def _style_correction(self, item, value, opening, *, manual=False, source=None, hint=""):
-        """Destaca diferenças visíveis na correção ou no deslocamento em ms."""
+        """Destaca diferenças visíveis na correção em ms."""
         changed = (round((value - opening) * 1000) != 0
                    or round(value * 1000) != round(opening * 1000))
-        palette = obter_paleta_destaque_correcao(self._is_dark)
-        item.setBackground(QBrush(QColor(palette["background"])) if changed else QBrush())
-        item.setForeground(QBrush(QColor(palette["foreground"])) if changed else self._default_fg)
+        self._set_checkpoint_value_color(item, changed)
         if changed:
             if manual:
                 description = preview_text("correction_manual_tip")

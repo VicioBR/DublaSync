@@ -213,15 +213,6 @@ def obter_estilo_sliders_preview(is_dark: bool) -> str:
     return style
 
 
-def obter_paleta_destaque_correcao(is_dark: bool) -> dict[str, str]:
-    """Destaque compartilhado pelas duas revisões de sincronia."""
-    if is_dark and tema_cobalto_ativo():
-        return {"background": "#122d2c", "foreground": "#22c55e"}
-    if is_dark:
-        return {"background": "#3b3427", "foreground": "#c9a968"}
-    return {"background": "#e7f2fa", "foreground": "#005999"}
-
-
 def _action_palette(action: str, is_dark: bool):
     theme = "cobalto" if is_dark and tema_cobalto_ativo() else "escuro" if is_dark else "claro"
     colors = ACTION_PALETTES[theme]
